@@ -1,0 +1,120 @@
+#include "Overlook.h"
+using namespace Overlook;
+
+NAMESPACE_UPP
+
+INITBLOCK {
+	::Overlook::System::Register<DataBridge>("DataBridge");
+	::Overlook::System::Register<Normalized>("Normalized data");
+	::Overlook::System::Register<HurstWindow>("Hurst window");
+	::Overlook::System::Register<SimpleHurstWindow>("Simplified Hurst window");
+	::Overlook::System::Register<ValueChange>("Change of data-values");
+	::Overlook::System::Register<MovingAverage>("Moving average");
+	::Overlook::System::Register<MovingAverageConvergenceDivergence>("Moving Average Convergence/Divergence");
+	::Overlook::System::Register<AverageDirectionalMovement>("Average Directional Movement");
+	::Overlook::System::Register<BollingerBands>("Bollinger Bands");
+	::Overlook::System::Register<Envelopes>("Envelopes");
+	::Overlook::System::Register<Channel>("Channel");
+	::Overlook::System::Register<ParabolicSAR>("Parabolic SAR");
+	::Overlook::System::Register<StandardDeviation>("Standard Deviation");
+	::Overlook::System::Register<AverageTrueRange>("Average true Range");
+	::Overlook::System::Register<BearsPower>("Bears Power");
+	::Overlook::System::Register<BullsPower>("Bulls Power");
+	::Overlook::System::Register<CommodityChannelIndex>("Commodity Channel Index");
+	::Overlook::System::Register<DeMarker>("DeMarker");
+	::Overlook::System::Register<ForceIndex>("Force Index");
+	::Overlook::System::Register<Momentum>("Momentum");
+	::Overlook::System::Register<OsMA>("OsMA");
+	
+	::Overlook::System::Register<RelativeStrengthIndex>("Relative Strength Index");
+	::Overlook::System::Register<RelativeVigorIndex>("Relative Vigor Index");
+	::Overlook::System::Register<StochasticOscillator>("Stochastic Oscillator");
+	::Overlook::System::Register<WilliamsPercentRange>("Williams Percent Range");
+	::Overlook::System::Register<AccumulationDistribution>("Accumulation Distribution");
+	::Overlook::System::Register<MoneyFlowIndex>("Money Flow Index");
+	::Overlook::System::Register<ValueAndVolumeTrend>("Value And Volume Trend");
+	::Overlook::System::Register<OnBalanceVolume>("On Balance Volume");
+	::Overlook::System::Register<Volumes>("Volumes");
+	::Overlook::System::Register<VolumeOscillator>("VolumeOscillator");
+	::Overlook::System::Register<SpeculationOscillator>("SpeculationOscillator");
+	::Overlook::System::Register<GlobalSpeculationOscillator>("GlobalSpeculationOscillator");
+	::Overlook::System::Register<SpeculationQuality>("SpeculationQuality");
+	::Overlook::System::Register<BuySellVolume>("BuySellVolume");
+	::Overlook::System::Register<AcceleratorOscillator>("Accelerator Oscillator");
+	::Overlook::System::Register<GatorOscillator>("Gator Oscillator");
+	::Overlook::System::Register<AwesomeOscillator>("Awesome Oscillator");
+	::Overlook::System::Register<Fractals>("Fractals");
+	
+	
+	::Overlook::System::Register<FractalOsc>("FractalOsc");
+	::Overlook::System::Register<MarketFacilitationIndex>("Market Facilitation Index");
+	::Overlook::System::Register<LinearTimeFrames>("Linear TimeFrames");
+	::Overlook::System::Register<LinearWeekTime>("Linear WeekTime");
+	::Overlook::System::Register<SupportResistance>("Support/Resistance");
+	::Overlook::System::Register<SupportResistanceOscillator>("Support/Resistance Oscillator");
+	::Overlook::System::Register<Psychological>("Psychological Oscillator");
+	::Overlook::System::Register<ZigZag>("Zig-Zag");
+	::Overlook::System::Register<ZigZagOsc>("Zig-Zag Oscillator");
+	::Overlook::System::Register<TrendChange>("Trend Change");
+	
+	::Overlook::System::Register<TrendChangeEdge>("Trend Change Edge");
+	::Overlook::System::Register<PeriodicalChange>("Periodical Change");
+	::Overlook::System::Register<VolatilityAverage>("Volatility Average");
+	::Overlook::System::Register<MinimalLabel>("Minimal Label");
+	::Overlook::System::Register<VolatilitySlots>("Volatility Slots");
+	::Overlook::System::Register<VolumeSlots>("Volume Slots");
+	::Overlook::System::Register<ChannelOscillator>("Channel Oscillator");
+	::Overlook::System::Register<ScissorChannelOscillator>("Scissor Channel Oscillator");
+	::Overlook::System::Register<TrendIndex>("Trend Index");
+	::Overlook::System::Register<OnlineMinimalLabel>("Online Minimal Label");
+	
+	::Overlook::System::Register<VolatilityContext>("Volatility Context");
+	::Overlook::System::Register<ChannelContext>("Channel Context");
+	::Overlook::System::Register<SelectiveMinimalLabel>("Selective Minimal Label");
+	::Overlook::System::Register<GridSignal>("Grid Signal");
+	::Overlook::System::Register<Anomaly>("Anomaly");
+	::Overlook::System::Register<VariantDifference>("Variant Difference");
+	::Overlook::System::Register<ScalperSignal>("Scalper Signal");
+	::Overlook::System::Register<EasierScalperSignal>("Easier Scalper Signal");
+	::Overlook::System::Register<PulseIndicator>("Pulse");
+	::Overlook::System::Register<SimpleHeatmap>("Simple Heatmap");
+	::Overlook::System::Register<Avoidance>("Avoidance");
+	::Overlook::System::Register<AvoidancePeaks>("Avoidance Peaks");
+	::Overlook::System::Register<QuantitativeQualitativeEstimation>("QuantitativeQualitativeEstimation");
+	::Overlook::System::Register<Laguerre>("Laguerre");
+	::Overlook::System::Register<::Overlook::Calendar>("Calendar");
+	::Overlook::System::Register<TickBalanceOscillator>("Tick Balance Oscillator");
+	::Overlook::System::Register<PeekChange>("Peek Change");
+	::Overlook::System::Register<NewsNow>("NewsNow");
+	::Overlook::System::Register<VolatilityEarlyLate>("VolatilityEarlyLate");
+	::Overlook::System::Register<SweetSpot>("SweetSpot");
+	::Overlook::System::Register<UnsustainableMovement>("UnsustainableMovement");
+	::Overlook::System::Register<PipChange>("PipChange");
+	::Overlook::System::Register<SupplyDemand>("SupplyDemand");
+	::Overlook::System::Register<SupplyDemandOscillator>("SupplyDemandOscillator");
+	
+	//::Overlook::System::Register<ExampleAdvisor>("Example Advisor", CORE_EXPERTADVISOR);
+	
+    
+    ::Overlook::System::RegisterCommon<DataBridgeCommon, DataBridgeCtrl>("DataBridge");
+    ::Overlook::System::RegisterCommon<CalendarCommon, CalendarCtrl>("Calendar");
+    ::Overlook::System::RegisterCommon<Server, ServerCtrl>("Server");
+    ::Overlook::System::RegisterCommon<PatternMatcher, PatternMatcherCtrl>("PatternMatch");
+    //::Overlook::System::RegisterCommon<EventAutomation, EventAutomationCtrl>("EventAutomation");
+    //::Overlook::System::RegisterCommon<GroupAutomation, GroupAutomationCtrl>("GroupAutomation");
+    ::Overlook::System::RegisterCommon<ScriptCommon, ScriptCtrl>("Scripts");
+    ::Overlook::System::RegisterCommon<AriaCommon, AriaCtrl>("Aria");
+    
+    
+    
+    ::Overlook::System::RegisterScript<SingleChangeNeural>("SingleChangeNeural");
+    ::Overlook::System::RegisterScript<MultiChangeNeural>("MultiChangeNeural");
+    ::Overlook::System::RegisterScript<Change2Tf>("Change2Tf");
+    ::Overlook::System::RegisterScript<MultinetChangeNeural>("MultinetChangeNeural");
+    
+    
+	//::Overlook::System::PrioritySlowTf().Add(::Overlook::System::Find<ExpertAdvisor>());
+	
+}
+
+END_UPP_NAMESPACE

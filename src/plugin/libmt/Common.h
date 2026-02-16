@@ -190,7 +190,7 @@ struct Symbol : public Moveable<Symbol> {
 	int visible;
 	int digits;
 	int spread_floating;
-	int spread = 0.0003;
+	double spread = 0.0003;
 	int calc_mode;
 	int trade_mode;
 	int start_time;

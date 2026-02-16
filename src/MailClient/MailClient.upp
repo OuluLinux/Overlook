@@ -1,5 +1,5 @@
 library
-	libcurl;
+	curl;
 
 file
 	IMAPClient.cpp,

@@ -1,5 +1,3 @@
-description "The main time-series predictor application, with brokerage connection.\377B220,205,0";
-
 uses
 	CtrlLib,
 	plugin/libmt,
@@ -10,11 +8,14 @@ uses
 	plugin/tidy,
 	Core/SSL,
 	ConvNet,
-	PushNotification,
 	plugin/cctz,
 	MailClient,
-	ConvNet,
-	ConvNetCtrl;
+	ConvNetCtrl,
+	Aria;
+
+description "The main time-series predictor application, with brokerage connection.\377B220,205,0";
+
+	Aria,
 
 file
 	Copying,
@@ -58,6 +59,8 @@ file
 	Arbitrage.cpp,
 	CoreList.h,
 	CoreList.cpp,
+	AriaScraper.h,
+	AriaScraper.cpp,
 	Common readonly separator,
 	DataBridge.h,
 	DataBridgeCommon.cpp,
@@ -92,8 +95,8 @@ file
 	Martingale.cpp;
 
 mainconfig
-	"" = "GUI MT",
-	"" = "GUI MT USEMALLOC",
-	"" = "GUI MT SECONDS",
-	"" = "GUI MT X11";
+	"" = "GUI MT OVERLOOK_APP",
+	"" = "GUI MT USEMALLOC OVERLOOK_APP",
+	"" = "GUI MT SECONDS OVERLOOK_APP",
+	"" = "GUI MT X11 OVERLOOK_APP";
 

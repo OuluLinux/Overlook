@@ -22,12 +22,13 @@ using namespace Upp;
 #include "Common.h"
 #include "SimBroker.h"
 #include "System.h"
-#include "CoreList.h"
 #include "Calendar.h"
 #include "Core.h"
-#include "DataBridge.h"
 #include "Utils.h"
+#include "DataBridge.h"
+#include "CoreList.h"
 #include "Indicators.h"
+#include "AriaScraper.h"
 #include "GraphCtrl.h"
 #include "Chart.h"
 #include "Dialogs.h"
@@ -150,6 +151,8 @@ public:
 	void SetMenuBar(MenuBar& bar);
 	void MainMenu(Bar& bar);
 	void FileMenu(Bar& bar);
+    void Exit();
+	
 	void ViewMenu(Bar& bar);
 	void InsertMenu(Bar& bar);
 	void ChartMenu(Bar& bar);
@@ -160,7 +163,7 @@ public:
 	void TradeMenu(Bar& bar);
 	
 	// Menu items
-	void Exit();
+	
 	void FullScreen();
 	void ChartProperties();
 	void NewOrder();

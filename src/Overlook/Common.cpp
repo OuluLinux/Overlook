@@ -423,7 +423,7 @@ int log2_64 (uint64 value)
 }
 
 void PlayAlarm(int i) {
-	PlaySound(GetExeDirFile("alarm" + IntStr(i) + ".wav"), NULL, SND_FILENAME | SND_ASYNC);
+	 // PlaySound(GetExeDirFile("alarm" + IntStr(i) + ".wav"), NULL, 0);
 }
 
 const VectorMap<String, int>& CommonSpreads() {

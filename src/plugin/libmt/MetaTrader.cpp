@@ -831,7 +831,7 @@ const Vector<Symbol>& MetaTrader::_GetSymbols() {
 	
 	// Sort postfix stats
 	SortByValue(postfix_counts, StdGreater<int>());
-	String postfix = postfix_counts.IsEmpty() ? 0 : postfix_counts.GetKey(0);
+	String postfix = postfix_counts.IsEmpty() ? String() : postfix_counts.GetKey(0);
 	
 	// Find proxy ids
 	for(int i = 0; i < symbols.GetCount(); i++) {

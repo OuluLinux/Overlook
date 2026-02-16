@@ -1,0 +1,9 @@
+uses
+	Core,
+	Common;
+
+file
+	Common.cpp;
+
+mainconfig
+	"" = "";

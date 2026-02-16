@@ -255,7 +255,7 @@ void NewOrderWindow::NewOrder(int type) {
 	
 	int r = -1;
 	
-	r = mt.OrderSend(symstr, type, volume, price, 2000, stoploss, takeprofit, 0, expiry);
+	r = mt.OrderSend(symstr, type, volume, price, 2000, stoploss, takeprofit, String(), 0, expiry);
 	
 	HandleReturnValue(r >= 0);
 }

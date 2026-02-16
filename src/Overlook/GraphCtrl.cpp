@@ -278,7 +278,7 @@ void GraphCtrl::DrawGrid(Draw& W, bool draw_vert_grid) {
     }
     if (draw_vert_grid) {
 	    for(int i = 0; i < gridh; i++) {
-	        String text = FormatDoubleFix(hi - i*step, digits, FD_ZEROS); // TODO: digits according to symbol
+	        String text = FormatDoubleFix(hi - i*step, digits); // TODO: digits according to symbol
 	        
 	        W.DrawLine(border, y+i*grid, w + border, y+i*grid, PEN_DOT, gridcolor);
 	        W.DrawText(3+w+2*border, y+i*grid-fonth/2, text, gridfont, gridcolor);
@@ -291,19 +291,19 @@ void GraphCtrl::DrawGrid(Draw& W, bool draw_vert_grid) {
         v = 0;
         vy = (int)(y + (diff - (v - lo)) / diff * h);
         W.DrawLine(r.left, vy, r.left + w, vy, PEN_DOT, gridcolor);
-        text = FormatDoubleFix(v, digits, FD_ZEROS);
+        text = FormatDoubleFix(v, digits);
         W.DrawText(3+w+2*border, vy-fonth/2, text, gridfont, gridcolor);
         
         v = hi;
         vy = (int)(y + (diff - (v - lo)) / diff * h);
         W.DrawLine(r.left, vy, r.left + w, vy, PEN_DOT, gridcolor);
-        text = FormatDoubleFix(v, digits, FD_ZEROS);
+        text = FormatDoubleFix(v, digits);
         W.DrawText(3+w+2*border, vy-fonth/2, text, gridfont, gridcolor);
         
         v = lo;
         vy =(int)(y + (diff - (v - lo)) / diff * h);
         W.DrawLine(r.left, vy, r.left + w, vy, PEN_DOT, gridcolor);
-        text = FormatDoubleFix(v, digits, FD_ZEROS);
+        text = FormatDoubleFix(v, digits);
         W.DrawText(3+w+2*border, vy-fonth/2, text, gridfont, gridcolor);
     }
 }
@@ -615,7 +615,7 @@ void GraphCtrl::DrawLines(Draw& d, Core& cont) {
 			int y = (int)(r.top +  (1 - (value  - lo) / diff) * h);
 			
 			d.DrawLine(r.left, y, r.left+w, y, line_width, grid_color);
-			text = FormatDoubleFix(value, 5, FD_ZEROS);
+			text = FormatDoubleFix(value, 5);
 	        d.DrawText(3+w+2*border, y-fonth/2, text, gridfont, grid_color);
 		}
 		

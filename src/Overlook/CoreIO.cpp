@@ -53,7 +53,7 @@ void CoreIO::IO(const ValueBase& base) {
 		persistents.Add(dynamic_cast<const Persistent&>(base));
 	}
 	else if (base.data_type == ValueBase::INT_) {
-		ArgPtr& aptr = args.Add();
+		ArgPtr& aptr = arg_ptrs.Add();
 		aptr.ptr = (int*)base.data;
 		aptr.min = base.min;
 		aptr.max = base.max;

@@ -5,7 +5,7 @@
 
 namespace Overlook {
 
-#define Element(a,b,c)  a[b][c]
+#define OptElement(a,b,c)  a[b][c]
 #define RowVector(a,b)  a[b]
 #define CopyVector(a,b) {\
 	double *i1 = a.Begin(); const double* i2 = b.Begin();\
@@ -199,8 +199,8 @@ private:
 		CopyVector(trial_solution, RowVector(population, candidate));
 		for (int i=0; (RandomUniform(0.0,1.0) < probability) && (i < dimension); i++) {
 			trial_solution[n] = best_solution[n]
-							   + scale * (Element(population, r1, n)
-										  - Element(population, r2, n));
+							   + scale * (OptElement(population, r1, n)
+										  - OptElement(population, r2, n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -216,9 +216,9 @@ private:
 	
 		CopyVector(trial_solution, RowVector(population, candidate));
 		for (int i=0; (RandomUniform(0.0,1.0) < probability) && (i < dimension); i++) {
-			trial_solution[n] = Element(population,r1,n)
-							   + scale * (Element(population,r2,n)
-										  - Element(population,r3,n));
+			trial_solution[n] = OptElement(population,r1,n)
+							   + scale * (OptElement(population,r2,n)
+										  - OptElement(population,r3,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -235,8 +235,8 @@ private:
 		CopyVector(trial_solution,RowVector(population, candidate));
 		for (int i=0; (RandomUniform(0.0,1.0) < probability) && (i < dimension); i++) {
 			trial_solution[n] += scale * (best_solution[n] - trial_solution[n])
-								+ scale * (Element(population,r1,n)
-										   - Element(population,r2,n));
+								+ scale * (OptElement(population,r1,n)
+										   - OptElement(population,r2,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -253,10 +253,10 @@ private:
 		CopyVector(trial_solution, RowVector(population,candidate));
 		for (int i=0; (RandomUniform(0.0,1.0) < probability) && (i < dimension); i++) {
 			trial_solution[n] = best_solution[n] +
-							   scale * (Element(population,r1,n)
-										+ Element(population,r2,n)
-										- Element(population,r3,n)
-										- Element(population,r4,n));
+							   scale * (OptElement(population,r1,n)
+										+ OptElement(population,r2,n)
+										- OptElement(population,r3,n)
+										- OptElement(population,r4,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -272,11 +272,11 @@ private:
 	
 		CopyVector(trial_solution,RowVector(population,candidate));
 		for (int i=0; (RandomUniform(0.0,1.0) < probability) && (i < dimension); i++) {
-			trial_solution[n] = Element(population,r1,n)
-							   + scale * (Element(population,r2,n)
-										  + Element(population,r3,n)
-										  - Element(population,r4,n)
-										  - Element(population,r5,n));
+			trial_solution[n] = OptElement(population,r1,n)
+							   + scale * (OptElement(population,r2,n)
+										  + OptElement(population,r3,n)
+										  - OptElement(population,r4,n)
+										  - OptElement(population,r5,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -294,8 +294,8 @@ private:
 		for (int i=0; i < dimension; i++) {
 			if ((RandomUniform(0.0,1.0) < probability) || (i == (dimension - 1)))
 				trial_solution[n] = best_solution[n]
-								   + scale * (Element(population,r1,n)
-											  - Element(population,r2,n));
+								   + scale * (OptElement(population,r1,n)
+											  - OptElement(population,r2,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -312,9 +312,9 @@ private:
 		CopyVector(trial_solution,RowVector(population,candidate));
 		for (int i=0; i < dimension; i++) {
 			if ((RandomUniform(0.0,1.0) < probability) || (i  == (dimension - 1)))
-				trial_solution[n] = Element(population,r1,n)
-								   + scale * (Element(population,r2,n)
-											  - Element(population,r3,n));
+				trial_solution[n] = OptElement(population,r1,n)
+								   + scale * (OptElement(population,r2,n)
+											  - OptElement(population,r3,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -332,8 +332,8 @@ private:
 		for (int i=0; i < dimension; i++) {
 			if ((RandomUniform(0.0,1.0) < probability) || (i  == (dimension - 1)))
 				trial_solution[n] += scale * (best_solution[n] - trial_solution[n])
-									+ scale * (Element(population,r1,n)
-											   - Element(population,r2,n));
+									+ scale * (OptElement(population,r1,n)
+											   - OptElement(population,r2,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -351,10 +351,10 @@ private:
 		for (int i=0; i < dimension; i++) {
 			if ((RandomUniform(0.0,1.0) < probability) || (i  == (dimension - 1)))
 				trial_solution[n] = best_solution[n]
-								   + scale * (Element(population,r1,n)
-											  + Element(population,r2,n)
-											  - Element(population,r3,n)
-											  - Element(population,r4,n));
+								   + scale * (OptElement(population,r1,n)
+											  + OptElement(population,r2,n)
+											  - OptElement(population,r3,n)
+											  - OptElement(population,r4,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -371,11 +371,11 @@ private:
 		CopyVector(trial_solution,RowVector(population,candidate));
 		for (int i=0; i < dimension; i++) {
 			if ((RandomUniform(0.0,1.0) < probability) || (i  == (dimension - 1)))
-				trial_solution[n] = Element(population,r1,n)
-								   + scale * (Element(population,r2,n)
-											  + Element(population,r3,n)
-											  - Element(population,r4,n)
-											  - Element(population,r5,n));
+				trial_solution[n] = OptElement(population,r1,n)
+								   + scale * (OptElement(population,r2,n)
+											  + OptElement(population,r3,n)
+											  - OptElement(population,r4,n)
+											  - OptElement(population,r5,n));
 			n = (n + 1) % dimension;
 		}
 	
@@ -418,7 +418,7 @@ public:
 		if (random_type == RAND_UNIFORM) {
 			for (int i = 0; i < population_count; i++)
 				for (int j = 0; j < dimension; j++)
-					Element(population,i,j) = RandomUniform(min_values[j], max_values[j]);
+					OptElement(population,i,j) = RandomUniform(min_values[j], max_values[j]);
 		}
 		else if (random_type == RAND_NORMDIST) {
 			for (int j = 0; j < dimension; j++) {
@@ -426,7 +426,7 @@ public:
 			    std::mt19937 gen(rd());
 			    std::normal_distribution<> d(min_values[j], max_values[j]); // mean, stddev
 				for (int i = 0; i < population_count; i++)
-					Element(population,i,j) = d(gen);
+					OptElement(population,i,j) = d(gen);
 			}
 		}
 		else if (random_type == RAND_MANUAL) {

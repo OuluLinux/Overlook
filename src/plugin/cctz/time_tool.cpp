@@ -274,6 +274,7 @@ bool ParseYearRange(bool zdump, const std::string& args,
   return false;
 }
 
+#ifndef flagOVERLOOK_APP
 int main(int argc, char** argv) {
   const char* argv0 = (argc > 0) ? (argc--, *argv++) : (argc = 0, "time_tool");
   const std::string prog = Basename(argv0);
@@ -415,3 +416,4 @@ int main(int argc, char** argv) {
   std::cerr << args << ": Malformed time spec\n";
   return 1;
 }
+#endif

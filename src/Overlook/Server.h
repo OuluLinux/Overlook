@@ -2,6 +2,7 @@
 #define _Overlook_Server_h_
 
 namespace Overlook {
+class Server;
 
 String RandomPassword(int length);
 

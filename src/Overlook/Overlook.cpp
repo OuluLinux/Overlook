@@ -4,7 +4,7 @@ namespace Overlook {
 
 void WriteKeepalive() {
 	FileOut fout(GetOverlookFile("keepalive.bin"));
-	fout % GetSysTime();
+	Time t = GetSysTime(); fout % t;
 }
 
 #define TOPICFILE <Overlook/app.tpp/all.i>
@@ -162,6 +162,12 @@ void Overlook::SetMenuBar(MenuBar& bar) {
 	bar.Set(THISBACK(MainMenu));
 }
 
+
+
+void Overlook::Exit() {
+	WhenExit();
+}
+
 void Overlook::MainMenu(Bar& bar) {
 	bar.Add("File", THISBACK(FileMenu));
 	bar.Add("View", THISBACK(ViewMenu));
@@ -192,7 +198,7 @@ void Overlook::FileMenu(Bar& bar) {
 		} while (ff.Next());
 	});
 	bar.Separator();
-	bar.Add("Exit", Proxy(WhenExit));
+	bar.Add("Exit", THISBACK(Exit));
 }
 
 void Overlook::ViewMenu(Bar& bar) {

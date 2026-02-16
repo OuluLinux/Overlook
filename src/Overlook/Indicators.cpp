@@ -3093,11 +3093,11 @@ void GatorOscillator::Init() {
 	SetBufferStyle(5,DRAW_HISTOGRAM);
 	
 	SetBufferLabel(0,"GatorUp");
-	SetBufferLabel(1,NULL);
-	SetBufferLabel(2,NULL);
+	SetBufferLabel(1, String());
+	SetBufferLabel(2, String());
 	SetBufferLabel(3,"GatorDown");
-	SetBufferLabel(4,NULL);
-	SetBufferLabel(5,NULL);
+	SetBufferLabel(4, String());
+	SetBufferLabel(5, String());
 }
 
 void GatorOscillator::Start() {

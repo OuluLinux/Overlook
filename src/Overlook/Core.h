@@ -145,7 +145,7 @@ protected:
 	Vector<Input> inputs;
 	Vector<Output> outputs;
 	Vector<Label> labels;
-	Vector<ArgPtr> args;
+	Vector<ArgPtr> arg_ptrs;
 	Vector<Buffer*> buffers;
 	Array<Job> jobs;
 	Array<Persistent> persistents;
@@ -267,6 +267,7 @@ struct ArgumentBase {
 class DataBridge;
 
 class Core : public CoreIO {
+public: System* sys; System& GetSys() {return *sys;}
 	
 protected:
 	friend class CoreIO;
@@ -304,7 +305,7 @@ public:
 	virtual void Init() {}
 	virtual void Deinit() {}
 	virtual void Start() {}
-	virtual void IO(ValueRegister& reg) = 0;
+	virtual void IO(ValueRegister& reg) {}
 	virtual double GetHeatmapValue(int i, double price) {return 0;}
 	
 	void InitAll();
@@ -414,7 +415,9 @@ struct ArgScript {
 	void Add(String title, int min, int max, int step, int& arg) {titles.Add(title); mins.Add(min); maxs.Add(max); steps.Add(step); args.Add(&arg);}
 };
 
-class ScriptCore {
+class ScriptCore : public Core {
+public:
+	virtual ~ScriptCore() {}
 	
 protected:
 	friend class System;

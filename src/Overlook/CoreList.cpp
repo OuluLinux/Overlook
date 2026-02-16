@@ -9,10 +9,10 @@ CoreList::CoreList() {
 void CoreList::Init() {
 	System& sys = GetSystem();
 	
-	ASSERT(!symbols.IsEmpty(), "No symbols added");
-	ASSERT(!tf_ids.IsEmpty(), "No timeframes added");
-	ASSERT(!indi_ids.IsEmpty(), "No indicator factories added");
-	ASSERT(work_queue.IsEmpty(), "Init only once");
+	ASSERT(!symbols.IsEmpty());
+	ASSERT(!tf_ids.IsEmpty());
+	ASSERT(!indi_ids.IsEmpty());
+	ASSERT(work_queue.IsEmpty());
 	
 	for(int i = 0; i < symbols.GetCount(); i++)
 		sym_ids.Add(sys.FindSymbol(symbols[i]));

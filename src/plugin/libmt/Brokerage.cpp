@@ -406,7 +406,7 @@ void Brokerage::SignalOrders(bool debug_print) {
 		if (sym_buy_lots > 0.0) {
 			for(int tries = 0; tries < 10; tries++) {
 				double price = RealtimeAsk(i);
-				int r = OrderSend(i, OP_BUY, sym_buy_lots, price, 100, price * (1 - limit_factor), price * (1 + limit_factor), 0, 0);
+				int r = OrderSend(i, OP_BUY, sym_buy_lots, price, 100, price * (1 - limit_factor), price * (1 + limit_factor), String(), 0, 0);
 				if (debug_print) {
 					if (r == -1) {
 						if (debug_print) WhenError("OrderSend failed with buy " + sym.name + " lots=" + DblStr(sym_buy_lots));
@@ -420,7 +420,7 @@ void Brokerage::SignalOrders(bool debug_print) {
 		if (sym_sell_lots > 0.0) {
 			for(int tries = 0; tries < 10; tries++) {
 				double price = RealtimeBid(i);
-				int r = OrderSend(i, OP_SELL, sym_sell_lots, price, 100, price * (1 + limit_factor), price * (1 - limit_factor), 0, 0);
+				int r = OrderSend(i, OP_SELL, sym_sell_lots, price, 100, price * (1 + limit_factor), price * (1 - limit_factor), String(), 0, 0);
 				if (debug_print) {
 					if (r == -1) {
 						if (debug_print) WhenError("OrderSend failed with sell " + sym.name + " lots=" + DblStr(sym_sell_lots));
@@ -489,7 +489,7 @@ void Brokerage::RealizeVolume(int symbol, double d, bool type) {
 	const Symbol& sym = symbols[symbol];
 	if (sym_buy_lots > 0.0) {
 		double price = RealtimeAsk(symbol);
-		int r = OrderSend(symbol, OP_BUY, sym_buy_lots, price, 100, price * (1 - limit_factor), price * (1 + limit_factor), 0, 0);
+		int r = OrderSend(symbol, OP_BUY, sym_buy_lots, price, 100, price * (1 - limit_factor), price * (1 + limit_factor), String(), 0, 0);
 		if (debug_print) {
 			if (r == -1) {
 				WhenError("OrderSend failed with buy " + sym.name + " lots=" + DblStr(sym_buy_lots));
@@ -501,7 +501,7 @@ void Brokerage::RealizeVolume(int symbol, double d, bool type) {
 	}
 	if (sym_sell_lots > 0.0) {
 		double price = RealtimeBid(symbol);
-		int r = OrderSend(symbol, OP_SELL, sym_sell_lots, price, 100, price * (1 + limit_factor), price * (1 - limit_factor), 0, 0);
+		int r = OrderSend(symbol, OP_SELL, sym_sell_lots, price, 100, price * (1 + limit_factor), price * (1 - limit_factor), String(), 0, 0);
 		if (debug_print) {
 			if (r == -1) {
 				WhenError("OrderSend failed with sell " + sym.name + " lots=" + DblStr(sym_sell_lots));
@@ -581,11 +581,12 @@ int		Brokerage::AccountInfoInteger(int property_id) {
 		case ACCOUNT_LOGIN:					return account_id;
 		case ACCOUNT_TRADE_MODE:			return ACCOUNT_TRADE_MODE_DEMO;
 		case ACCOUNT_LEVERAGE:				return leverage;
-		case ACCOUNT_LIMIT_ORDERS:			return 0; // TODO pending orders
+		case ACCOUNT_LIMIT_ORDERS:			return 0;
 		case ACCOUNT_MARGIN_SO_MODE:		return ACCOUNT_STOPOUT_MODE_PERCENT;
 		case ACCOUNT_TRADE_ALLOWED:			return true;
 		case ACCOUNT_TRADE_EXPERT:			return true;
 	}
+return 0;
 }
 
 String	Brokerage::AccountInfoString(int property_id) {
@@ -594,6 +595,7 @@ String	Brokerage::AccountInfoString(int property_id) {
 		case ACCOUNT_SERVER:				return account_server;
 		case ACCOUNT_CURRENCY:				return account_currency;
 		case ACCOUNT_COMPANY:				return account_company;
+return String();
 	}
 }
 
@@ -842,7 +844,7 @@ String	Brokerage::SymbolInfoString(String name, int prop_id) {
 		default: return "";
 	}*/
 	
-	Panic("TODO"); return 0;
+	Panic("TODO"); return String();
 
 }
 

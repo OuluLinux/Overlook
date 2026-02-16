@@ -1,0 +1,11 @@
+uses
+	Core,
+	Overlook,
+	Aria,
+	Core/AiCommon;
+
+file
+	AriaIntegration.cpp;
+
+mainconfig
+	"" = "CONSOLE";

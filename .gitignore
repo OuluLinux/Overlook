@@ -3,3 +3,8 @@
 bin/*
 bin/**
 bin
+tmp
+tmp/**
+
+data/
+.kilo/

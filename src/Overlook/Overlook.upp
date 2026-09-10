@@ -52,6 +52,8 @@ file
 	SimBroker.cpp,
 	Utils.h,
 	Utils.cpp,
+	HistoricalData.h,
+	HistoricalData.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

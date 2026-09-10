@@ -187,6 +187,7 @@ void CalendarCommon::Start() {
 		last_week_update = now;
 		UpdateLastWeek();
 		UpdateNextWeek();
+		UpdateAria();
 		StoreThis();
 	}
 	lock.Leave();
@@ -366,6 +367,41 @@ void CalendarCommon::ParseEvent(const XmlNode& n, CalEvent& event) {
 }
 
 
+
+void CalendarCommon::UpdateAria() {
+	AriaCommon& ac = GetAriaCommon();
+	const ForexManager& fm = ac.GetForexManager();
+	
+	for (int i = 0; i < fm.events.GetCount(); i++) {
+		const ForexEvent& fe = fm.events[i];
+		
+		bool found = false;
+		for (const CalEvent& existing : events) {
+			if (existing.title == fe.name && existing.timestamp == fe.time) {
+				found = true;
+				break;
+			}
+		}
+		if (found) continue;
+		
+		CalEvent& ce = events.Add();
+		ce.id = StrInt(fe.id);
+		ce.title = fe.name;
+		ce.timestamp = fe.time;
+		ce.currency = fe.currency;
+		ce.actual = fe.actual;
+		ce.forecast = fe.forecast;
+		ce.previous = fe.previous;
+		
+		if (fe.impact == "Low") ce.impact = 1;
+		else if (fe.impact == "Medium") ce.impact = 2;
+		else if (fe.impact == "High") ce.impact = 3;
+		else ce.impact = 0;
+	}
+	
+	Sort(events);
+	TrimDuplicateEvents();
+}
 
 void CalendarCommon::UpdateLastWeek() {
 	Date now = GetUtcTime();

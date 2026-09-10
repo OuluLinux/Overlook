@@ -46,19 +46,21 @@ System::~System() {
 
 void System::Init() {
 	
-	MetaTrader& mt = GetMetaTrader();
-	try {
-		bool connected = mt.Init(Config::arg_addr, Config::arg_port);
-		ASSERTUSER_(!connected, "Can't connect to MT4. Is MT4Connection script activated in MT4?");
-	}
-	catch (UserExc e) {
-		throw e;
-	}
-	catch (Exc e) {
-		throw e;
-	}
-	catch (...) {
-		ASSERTUSER_(false, "Unknown error with MT4 connection.");
+	if (!Config::import_data) {
+		MetaTrader& mt = GetMetaTrader();
+		try {
+			bool connected = mt.Init(Config::arg_addr, Config::arg_port);
+			ASSERTUSER_(!connected, "Can't connect to MT4. Is MT4Connection script activated in MT4?");
+		}
+		catch (UserExc e) {
+			throw e;
+		}
+		catch (Exc e) {
+			throw e;
+		}
+		catch (...) {
+			ASSERTUSER_(false, "Unknown error with MT4 connection.");
+		}
 	}
 	
 	
@@ -93,6 +95,18 @@ void System::Init() {
 
 void System::FirstStart() {
 	MetaTrader& mt = GetMetaTrader();
+	if (Config::import_data && mt.GetSymbolCount() == 0) {
+		AddPeriod("M1", 1);
+		AddPeriod("M5", 5);
+		AddPeriod("M15", 15);
+		AddPeriod("M30", 30);
+		AddPeriod("H1", 60);
+		AddPeriod("H4", 240);
+		AddPeriod("D1", 1440);
+		AddPeriod("W1", 10080);
+		AddPeriod("MN1", 43200);
+		return;
+	}
 	String pair1[4], pair2[4];
 	/*
 	Index<String> avoid_currencies;
@@ -276,6 +290,15 @@ void System::AddSymbol(String sym) {
 	symbols.Add(sym);
 	signals.Add(0);
 	sym_currencies.Add();
+	
+	if (data.GetCount() < symbols.GetCount()) {
+		data.SetCount(symbols.GetCount());
+		for(int i = 0; i < data.GetCount(); i++) {
+			data[i].SetCount(periods.GetCount());
+			for(int j = 0; j < periods.GetCount(); j++)
+				data[i][j].SetCount(regs.GetCount());
+		}
+	}
 }
 
 void System::AddCustomCore(const String& name, CoreFactoryPtr f, CoreFactoryPtr singlef) {

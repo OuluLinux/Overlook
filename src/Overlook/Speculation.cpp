@@ -1228,6 +1228,28 @@ void Speculation::LoadBarDataVolume(int pos, ConvNet::Volume& vol) {
 	}
 }
 
+bool Speculation::HasOrders(const String& sym) {
+	MetaTrader& mt = GetMetaTrader();
+	int sym_id = mt.FindSymbol(sym);
+	if (sym_id == -1) return false;
+	const Vector<Order>& orders = mt.GetOpenOrders();
+	for (const Order& o : orders)
+		if (o.symbol == sym_id)
+			return true;
+	return false;
+}
+
+int Speculation::GetOrderSig(const String& sym) {
+	MetaTrader& mt = GetMetaTrader();
+	int sym_id = mt.FindSymbol(sym);
+	if (sym_id == -1) return -1;
+	const Vector<Order>& orders = mt.GetOpenOrders();
+	for (const Order& o : orders)
+		if (o.symbol == sym_id)
+			return o.type % 2;
+	return -1;
+}
+
 
 
 
@@ -1347,16 +1369,16 @@ void SpeculationCtrl::Data() {
 			int new_succ_value = fabs(d.succ_sum) / s.max_succ_sum * 1000;
 			
 			int row = i-s.cur_count;
-			/*if (ses.HasOrders(full)) {
-				bool sig = sum < 0;
-				bool real_sig = ses.GetOrderSig(full);
-				list.Set(row, 0, AttrText(s).Paper(real_sig ? sell_paper : buy_paper));
+			if (s.HasOrders(sym)) {
+				bool sig = d.slow_sum < 0;
+				bool real_sig = s.GetOrderSig(sym);
+				list.Set(row, 0, AttrText(sym).Paper(s.GetPaper(real_sig)));
 				list.Set(row, 3, AttrText(!sig ? "Buy" : "Sell").Paper(sig == real_sig ? White() : LtRed()));
 			}
-			else {*/
+			else {
 				list.Set(row, 0, sym);
 				list.Set(row, 3, d.slow_sum > 0 ? "Buy" : "Sell");
-			//}
+			}
 			list.Set(row, 1, new_value);
 			list.SetDisplay(row, 1, ProgressDisplay2());
 			list.Set(row, 2, new_succ_value);
@@ -1619,18 +1641,13 @@ void SpeculationMatrixCtrl::Paint(Draw& d) {
 					d.DrawRect(x, y, col + 1, row + 1, Color(255, 255, 189));
 			}
 			
-			/*int mtsym_id = ses.FindSymbolLeft(sym);
-			ASSERT(mtsym_id != -1);
-			String mtsym = ses.GetSymbol(mtsym_id);
-			bool has_orders = ses.HasOrders(mtsym);
-			if (has_orders) {
-				bool sig = ses.GetOrderSig(mtsym);
+			if (s.HasOrders(sym)) {
+				bool sig = s.GetOrderSig(sym);
 				d.DrawRect(x, y, col + 1, row + 1, s.GetPaper(sig));
 			}
 			if (invert) {
-			 todo
+				// todo
 			}
-			*/
 			
 			Size s_size = GetTextSize(ab, fnt);
 			d.DrawText(x + (col - s_size.cx) / 2, y + (subrow - s_size.cy) / 2, ab, fnt);

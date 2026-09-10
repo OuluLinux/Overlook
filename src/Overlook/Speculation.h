@@ -128,6 +128,9 @@ public:
 	void RefreshBarDataOscillators();
 	void RefreshBarDataNeuralItems();
 	
+	bool HasOrders(const String& sym);
+	int  GetOrderSig(const String& sym);
+	
 	void Serialize(Stream& s) {s % ses % bdses % bardataspecosc % bardata % data;}
 	void LoadThis() {LoadFromFile(*this, GetOverlookFile("Speculation.bin"));}
 	void StoreThis() {StoreToFile(*this, GetOverlookFile("Speculation.bin"));}

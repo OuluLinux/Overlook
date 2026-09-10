@@ -21,10 +21,11 @@ void InitSessionDefault(ConvNet::Session& ses, int input_depth, int output_count
 void InitSessionDefault(ConvNet::Session& ses, int input_width, int input_height, int input_depth, int output_count) {
 	String t = "[\n"
 		"\t{\"type\":\"input\", \"input_width\":" + IntStr(input_width) + ", \"input_height\":" + IntStr(input_height) + ", \"input_depth\":" + IntStr(input_depth) + "},\n"
-		"\t{\"type\":\"fc\", \"neuron_count\": 50, \"activation\":\"relu\"},\n"
-		"\t{\"type\":\"fc\", \"neuron_count\": 50, \"activation\":\"relu\"},\n"
-		"\t{\"type\":\"fc\", \"neuron_count\": 50, \"activation\":\"relu\"},\n"
-		"\t{\"type\":\"fc\", \"neuron_count\": 50, \"activation\":\"relu\"},\n"
+		"\t{\"type\":\"conv\", \"sx\":3, \"sy\":3, \"filters\":16, \"stride\":1, \"pad\":1, \"activation\":\"relu\"},\n"
+		"\t{\"type\":\"pool\", \"sx\":2, \"sy\":2, \"stride\":2},\n"
+		"\t{\"type\":\"conv\", \"sx\":3, \"sy\":3, \"filters\":32, \"stride\":1, \"pad\":1, \"activation\":\"relu\"},\n"
+		"\t{\"type\":\"pool\", \"sx\":2, \"sy\":2, \"stride\":2},\n"
+		"\t{\"type\":\"fc\", \"neuron_count\": 100, \"activation\":\"relu\"},\n"
 		"\t{\"type\":\"regression\", \"neuron_count\":" + IntStr(output_count) + "},\n"
 		"\t{\"type\":\"sgd\", \"learning_rate\":0.001, \"momentum\":0.0, \"batch_size\":64, \"l2_decay\":0.01}\n"
 		"]\n";

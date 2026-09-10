@@ -49,13 +49,9 @@ using namespace Upp;
 
 
 inline String GetOverlookFile(String file) {
-	#ifdef flagPOSIX
-	return ConfigFile(file);
-	#else
-	String dir = AppendFileName(GetDocumentsFolder(), "Overlook");
+	String dir = AppendFileName(GetCurrentDirectory(), "tmp");
 	RealizeDirectory(dir);
 	return AppendFileName(dir, file);
-	#endif
 }
 
 

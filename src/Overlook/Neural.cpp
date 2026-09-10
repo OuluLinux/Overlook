@@ -423,18 +423,6 @@ void MultinetChangeNeural::GetSignal(int symbol, LabelSignal& signal) {
 
 		ConvNet::Volume& out = net.Forward(in);
 		
-		#if 0
-		double sum = 0.0;
-		for(int j = 0; j < sys.GetNetCount(); j++) {
-			System::NetSetting& net = sys.GetNet(j);
-			int sym_sig = net.symbol_ids[sym_pos];
-			double pred = out.Get(j);
-			sum += sym_sig * pred;
-		}
-
-		signal.enabled.Set(pos, fabs(sum) > 0.0);
-		signal.signal.Set(pos, sum < 0.0);
-		#else
 		for(int j = 0; j < map.GetCount(); j++)
 			map[j] = 0;
 		for(int j = 0; j < sys.GetNetCount(); j++) {
@@ -451,7 +439,6 @@ void MultinetChangeNeural::GetSignal(int symbol, LabelSignal& signal) {
 		double pred = map[j];
 		signal.enabled.Set(pos, j < 1);
 		signal.signal.Set(pos, pred < 0);
-		#endif
 	}
 }
 

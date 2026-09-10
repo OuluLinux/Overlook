@@ -61,6 +61,7 @@ class CalendarCommon : public Common {
 	void ParseEvent(const XmlNode& n, CalEvent& event);
 	void RefreshProbabilities();
 	int  Update(String postfix = "", bool force_update=false);
+	void UpdateAria();
 	void UpdateLastWeek();
 	void UpdateNextWeek();
 	void SetTimeNow();

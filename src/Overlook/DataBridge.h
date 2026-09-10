@@ -108,7 +108,7 @@ public:
 	
 	virtual void IO(ValueRegister& reg) {
 		reg % In<DataBridge>(&FilterFunction)
-			% Out(5, 5)
+			% Out(6, 6)
 			% Mem(point)
 			% Mem(spread_mean) % Mem(spread_count)
 			% Mem(cursor) % Mem(cursor2)

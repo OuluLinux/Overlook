@@ -25,6 +25,7 @@ using namespace Upp;
 #include "Calendar.h"
 #include "Core.h"
 #include "Utils.h"
+#include "HistoricalData.h"
 #include "DataBridge.h"
 #include "CoreList.h"
 #include "Indicators.h"

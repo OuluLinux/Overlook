@@ -7,6 +7,7 @@ using namespace Overlook;
 #include <Draw/iml_source.h>
 
 namespace Config {
+INI_BOOL(import_data, false, "Import historical data from CSV");
 INI_BOOL(use_internet_m1_data, false, "Download M1 data from Internet");
 INI_BOOL(wait_mt4, false, "Wait for MT4 to respond");
 INI_BOOL(have_sys_signal, false, "Use system signal money management");
@@ -136,6 +137,10 @@ GUI_APP_MAIN {
 		else if (s == "-waitmt4") {
 			Config::wait_mt4 = ScanInt(args[i]);
 		}
+		else if (s == "-import") {
+			Config::import_data = true;
+			i--; // -import doesn't take a value
+		}
 		else if (s == "-extremumtest") {
 			TestExtremumCache();
 			return;
@@ -149,6 +154,12 @@ GUI_APP_MAIN {
 		loader.Run();
 		while (!loader.finished) Sleep(100);
 		if (loader.fail) return;
+		
+		if (Config::import_data) {
+			HistoricalDataImport hdi;
+			hdi.Import();
+			return;
+		}
 		
 		#ifdef flagHAVE_NOTIFICATIONS
 		Notification& n = GetNotification();

@@ -9,6 +9,7 @@ class AriaCommon : public Common {
 	Aria aria;
 	One<ForexScraper> scraper;
 	Time last_scrape = Null;
+	Time last_cal_scrape = Null;
 	bool running = false;
 	bool stopped = true;
 	Mutex lock;
@@ -26,9 +27,13 @@ public:
 
 	const ForexManager& GetForexManager() const { return scraper->GetManager(); }
 	
+	void LoadThis() { LoadFromFile(*this, GetOverlookFile("AriaScraper.bin")); }
+	void StoreThis() { StoreToFile(*this, GetOverlookFile("AriaScraper.bin")); }
+
 	void Serialize(Stream& s) {
 		// Scraper's manager has its own store/load, but we can serialize here if needed
 		if(scraper) scraper->GetManager().Serialize(s);
+		s % last_cal_scrape;
 	}
 };
 

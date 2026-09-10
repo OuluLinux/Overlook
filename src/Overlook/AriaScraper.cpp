@@ -12,6 +12,7 @@ AriaCommon::~AriaCommon() {
 }
 
 void AriaCommon::Init() {
+	LoadThis();
 	scraper->Load();
 }
 
@@ -30,6 +31,7 @@ void AriaCommon::Stop() {
 void AriaCommon::ScrapeThread() {
 	while(running && !Thread::IsShutdownThreads()) {
 		Time now = GetUtcTime();
+		bool changed = false;
 		if(IsNull(last_scrape) || now - last_scrape >= 60) {
 			try {
 				Cout() << "AriaCommon: Starting minute scrape...\n";
@@ -40,12 +42,34 @@ void AriaCommon::ScrapeThread() {
 				
 				last_scrape = now;
 				scraper->Store();
+				changed = true;
 			} catch(const std::exception& e) {
 				Cout() << "AriaCommon: Scrape error: " << e.what() << "\n";
 			} catch(...) {
 				Cout() << "AriaCommon: Unknown scrape error\n";
 			}
 		}
+		
+		if(IsNull(last_cal_scrape) || now - last_cal_scrape >= 6*3600) {
+			try {
+				Cout() << "AriaCommon: Starting FF calendar scrape...\n";
+				for(int i = 0; i <= 7; i++) {
+					scraper->ScrapeFFCalendar(i);
+				}
+				last_cal_scrape = now;
+				scraper->Store();
+				changed = true;
+			} catch(const std::exception& e) {
+				Cout() << "AriaCommon: Calendar scrape error: " << e.what() << "\n";
+			} catch(...) {
+				Cout() << "AriaCommon: Unknown calendar scrape error\n";
+			}
+		}
+		
+		if(changed) {
+			StoreThis();
+		}
+		
 		Sleep(5000);
 	}
 	stopped = true;

@@ -48,6 +48,7 @@ uppbuilder --bazaarcore=<BazaarCore> --add-root <sibling>/ConvNetCpp/src --add-r
 - ConvNet/ConvNetCtrl resolve from the sibling `ConvNetCpp` checkout; Aria from `OuluBSD/Aria` — **never** from `ai-upp` (read-only archive; policy).
 - Packages under `src/plugin/` take path-form target names: `plugin/libmt`, `plugin/tidy`, `plugin/cctz`, `plugin/webdriverxx`, `plugin/MQL4/MT4ConnectionDll`.
 - On Windows, run from a vcvars-initialized prompt; if `umk` is not on `PATH`, pass `--umk <path>` (typical: `%USERPROFILE%\upp\umk.exe`). Smoke-proven 2026-12-20: `plugin/MQL4/MT4ConnectionDll` builds clean in ~11 s.
+- Windows additionally needs the bundled 2018 libcurl import lib on the linker search path: `set LIB=%CD%\src\MailClient\lib;%LIB%` (MailClient.upp selects `LIBCURL.lib` for WIN32 MSC, system `curl` elsewhere). The vendored snapshot is due for replacement with a maintained curl (vcpkg install was blocked 2026-12-20 by no direct HTTPS egress); copy `src\MailClient\lib\LIBCURL.DLL` next to the built exe to run it.
 - Verified 2026-12-20 on HX90 (Windows/MSVC): all 13 manifests resolve with zero `NOT FOUND`. Native compile-and-run verification of the full app is tracked as Phase D work.
 
 ## Repo rules

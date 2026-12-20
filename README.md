@@ -1,11 +1,47 @@
 # Overlook
+
 A silly project related to forex trading. It allows someone to tinker algos outside the limitations of MT4.
 
 Don't do forex.
 
-#### How to run
-To compile Overlook, you need to download and install Ultimate++ and learn to how to compile programs with it. Then, you clone this repository, add it to a new assembly or copy files to MyApps directory.
-To run Overlook, you need to run MQL4 script Mt4Connection, which is in the src/plugin/MQL4 folder. The MT4Connection.mq4 goes to the Scripts folder of MT4 and MT4ConnectionDll.dll goes to Libraries folder.
-Run "Load Server History" in MT4 to have all data. Restart MT4 before starting Overlook to save history data to disk.
+## What this is
 
-![Classic view](https://github.com/OuluLinux/Overlook/raw/master/docs/classic.jpg)
+Overlook is an Ultimate++ (U++) desktop application for forex algorithm research: live price ingestion from MetaTrader 4 through a local TCP bridge, historical M1 data import, ~75 hand-converted technical indicators plus custom oscillators, speculation/strategy aggregation, simulated brokerage, a multi-session server backend, and neural-experiment wiring on top of ConvNetCpp. The GUI uses the XP-era internal-subwindow design (`SubWindowCtrl`) that the author still prefers.
+
+This branch (`main`) is the reconstructed, publishable history of the original repository. The untouched archive remains on `master`; full-fidelity history, dead ends and junk live there.
+
+## History (2017–2026 — pre-LLM-craze era work)
+
+- **2017-03-28** — Initial commit + import of the existing codebase (sppp): app skeleton, MT4 bridge sources, vendored HTML Tidy.
+- **Apr–Oct 2017** — Core engine takes shape: indicators hand-converted from MQL4, DataBridge, System, SimBroker; the libmt MetaTrader/Brokerage client is implemented in June. Early experiments of this period (a NARX-library fork demo, the CommandBridge automation tool) did not survive; they are told here only.
+- **2017-11-11** — SubWindowCtrl: "familiar MT4-like GUI" — floating subwindows inside one control, persistent profiles.
+- **2018-01-14** — News & economic-calendar stack begins (Calendar + dynamic data; the cctz timezone vendor lands with its consumer). Myfxbook scraping lived Apr–Nov 2018 and was replaced by ForexSignal (squawk-signal scraper, Nov–Dec 2018); both were later deleted — the concept continues as the planned squawk→Whisper→agent pipeline.
+- **Jun–Jul 2018** — Arbitrage module; peripheral-tools wave (MailClient, PushNotification, RemoteProto, Upkeeper) and the multi-session server layer.
+- **Nov–Dec 2018** — Android remote-app burst (Gradle companion, "planned features completed") — excluded from this branch as a dead end, preserved on `master`.
+- **Dec 2018 – Jan 2019** — Final pre-dormancy wave: Martingale, PatternMatch, webdriverxx vendor import, Scripts/GroupAutomation helpers, the Speculation signal engine.
+- **2019–2025** — Dormancy (six years; zero meaningful activity).
+- **2026-02-16/17** — AI-assisted revival: ConvNetCpp dependency port, Aria (undetected-geckodriver Firefox) scraping integration, test suites, build tooling, repo hygiene.
+- **2026-09-10** — HistoricalData import module (Dukascopy-style ASCII zips → master timeline → DataBridge caches).
+- **2026-12-20** — This reconstruction: staged clean history, documentation, hygiene.
+
+**Provenance:** every commit on this branch was restamped on 2026-12-20 with the original author/committer dates of the era it represents; contents are the final cleaned versions from `master@b9a7c1a`. Similar commits on original dates — deliberate: the timeline is the evidence that this work predates the LLM craze. Untouched archive: `master` branch, plus the bundle snapshot `overlook-archive-2026-12-20.bundle` kept beside the checkout; tag `archive/pre-tidy-2026-12-20`.
+
+## Running the MT4 bridge
+
+1. Copy the released `MT4ConnectionDll.dll` into your MT4 `MQL4/Libraries` folder and `src/plugin/MQL4/MT4Connection.mq4` into `MQL4/Scripts` (DLLs ship as release artifacts; they are not tracked in-repo). Allow DLL imports in MT4 if asked.
+2. Run the MT4Connection script ("Load Server History" workflow). The DLL starts an RPC server on port **42000** and a file server on port+100 (**42100**) inside `terminal.exe`. Verified against the current Weltrade build on 2026-12-20.
+3. Start Overlook — it connects to 127.0.0.1:42000 when configured to wait for MT4. Restart MT4 after loading server history so the data is saved to disk.
+
+## Historical data
+
+Free M1 bars: histdata.com (MetaTrader 1-minute format; per-symbol/per-year zips named `HISTDATA_COM_MT_<SYMBOL>_M1<YEAR>.zip`, downloaded via form POST to `/get.php`). The C++ downloader replacing the old Python/gdown flow is planned (task D4 — no Python in this project anymore); `HistoricalDataImport` (CLI `-import`) already parses the zip format into DataBridge caches.
+
+## Building
+
+Target build driver: `uppbuilder` (OuluBSD/UppBuilder) over BazaarCore + pristine upstream U++, natively on Windows (MSVS22x64/MSVC) and on POSIX — migration off the legacy `script/build.py` umk wrapper is planned (task D1). External dependencies (ConvNet/ConvNetCtrl, Aria, plugin assemblies) resolve from sibling checkouts and OuluBSD repos — **never** from `ai-upp` (read-only archive; policy).
+
+## Repo rules
+
+Agent-facing rules in [`AGENTS.md`](AGENTS.md), following the [OuluBSD/Map](https://github.com/OuluBSD/Map) conventions. Short version: plans and journals live OUTSIDE this repo (gitignored `tmp/` for scratch; the mgr project `OuluLinux/Overlook` for tracking); verify changes by building and running.
+
+![Classic view](docs/classic.jpg)

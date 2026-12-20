@@ -1,0 +1,24 @@
+# Normalize text to LF in the repository so CRLF churn can never dirty
+# the history again (the 2026-12 SMB-mount incident). Binary artifacts are
+# marked so git neither renormalizes nor text-diffs them.
+* text=auto eol=lf
+
+# Executables / libraries / images
+*.dll binary
+*.exe binary
+*.lib binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.bmp binary
+
+# U++ serialized layouts (binary payloads)
+*.lay binary
+
+# U++ image libraries carry embedded encodings as text - keep LF
+*.iml text
+
+# MetaTrader source
+*.mq4 text

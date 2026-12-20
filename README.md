@@ -47,7 +47,8 @@ uppbuilder --bazaarcore=<BazaarCore> --add-root <sibling>/ConvNetCpp/src --add-r
 - `--bazaarcore` supplies the staged U++ foundation (Core, Ctrl/Core+Lib, Painter, Draw, plugin/zip/png, Core/Rpc, Core/SSL) plus `Docking` and `Core/AiCommon`.
 - ConvNet/ConvNetCtrl resolve from the sibling `ConvNetCpp` checkout; Aria from `OuluBSD/Aria` — **never** from `ai-upp` (read-only archive; policy).
 - Packages under `src/plugin/` take path-form target names: `plugin/libmt`, `plugin/tidy`, `plugin/cctz`, `plugin/webdriverxx`, `plugin/MQL4/MT4ConnectionDll`.
-- Verified 2026-12-20 on HX90 (Windows/MSVC): all 13 manifests resolve with zero `NOT FOUND`. Native compile-and-run verification is tracked as Phase D work.
+- On Windows, run from a vcvars-initialized prompt; if `umk` is not on `PATH`, pass `--umk <path>` (typical: `%USERPROFILE%\upp\umk.exe`). Smoke-proven 2026-12-20: `plugin/MQL4/MT4ConnectionDll` builds clean in ~11 s.
+- Verified 2026-12-20 on HX90 (Windows/MSVC): all 13 manifests resolve with zero `NOT FOUND`. Native compile-and-run verification of the full app is tracked as Phase D work.
 
 ## Repo rules
 

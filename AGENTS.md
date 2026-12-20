@@ -7,7 +7,7 @@
 ## Branch model (2026-12-20 reconstruction)
 
 - `master` = the untouched public archive of the original messy history (683 commits). Never rewrite, never force-push. Safety net: bundle `overlook-archive-2026-12-20.bundle` beside the checkout; local tag `archive/pre-tidy-2026-12-20`.
-- `main` = reconstructed tidy history: 10 date-stamped commits staged from the cleaned tree, preserving the original author/committer dates of each era (timeline preservation is a hard requirement — the early dates prove pre-LLM-craze authorship). All new development happens on `main`.
+- `main` = reconstructed tidy history: date-stamped commits staged from the cleaned tree, preserving the original author/committer dates of each era (timeline preservation is a hard requirement — the early dates prove pre-LLM-craze authorship); real-dated development commits follow the reconstruction. All new development happens on `main`.
 - Pushing anything to origin, switching the GitHub default branch, or releasing: reserved to the repository owner's explicit decision.
 
 ## Architecture notes
@@ -20,8 +20,8 @@
 
 ## Hard rules
 
-- **No Python in the toolchain anymore** — forked U++ C++ only. The gdown-based `script/download_data.py` flow is deprecated; its replacement is a C++ histdata.com downloader (plan task D4).
+- **No Python in the toolchain anymore** — forked U++ C++ only. The legacy umk wrapper `script/build.py` was removed with the D1 root repoint (2026-12-20); builds go through `uppbuilder` (see README → Building). The gdown-based `script/download_data.py` flow is deprecated; its replacement is a C++ histdata.com downloader (plan task D4).
 - **Plans/journals/tasks stay outside the repo** — gitignored `tmp/` for scratch markdown, mgr project `OuluLinux/Overlook` for tracking (root `~/SeppoPakonen/Plans`).
 - **Layering:** dependencies only on same-or-lower layers per OuluBSD/Map; no new dependencies on removed/archived repositories.
-- **Verify by building and running.** State what was built and ran; do not report changes as working from reading code alone. Known caveat: the tree does not currently compile natively end-to-end (dependency roots pending task D1); track-build health is Phase D work, not something to paper over.
+- **Verify by building and running.** State what was built and ran; do not report changes as working from reading code alone. Dependency roots are repointed onto `uppbuilder` (task D1 done 2026-12-20: BazaarCore staged+modular roots via `--bazaarcore`, sibling `ConvNetCpp/src` and `OuluBSD/Aria/uppsrc` via `--add-root`; all 13 manifests dump-deps clean, ai-upp gone with the old build.py). Native compile-and-run verification remains open (task D3) — track-build health is Phase D work, not something to paper over.
 - Commit after every completed task; granular history, no batching.

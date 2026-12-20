@@ -38,7 +38,16 @@ Free M1 bars: histdata.com (MetaTrader 1-minute format; per-symbol/per-year zips
 
 ## Building
 
-Target build driver: `uppbuilder` (OuluBSD/UppBuilder) over BazaarCore + pristine upstream U++, natively on Windows (MSVS22x64/MSVC) and on POSIX — migration off the legacy `script/build.py` umk wrapper is planned (task D1). External dependencies (ConvNet/ConvNetCtrl, Aria, plugin assemblies) resolve from sibling checkouts and OuluBSD repos — **never** from `ai-upp` (read-only archive; policy).
+The build driver is [`uppbuilder`](https://github.com/OuluBSD/UppBuilder) (Tier 2 meta-builder / umk orchestrator) over BazaarCore's foundation assemblies — natively on Windows (MSVC) and on POSIX. The legacy Python wrapper (`script/build.py`) is removed; **no Python in the toolchain**. From the repository root, with dependency roots pointing at your checkouts:
+
+```
+uppbuilder --bazaarcore=<BazaarCore> --add-root <sibling>/ConvNetCpp/src --add-root <Aria>/uppsrc Overlook -r
+```
+
+- `--bazaarcore` supplies the staged U++ foundation (Core, Ctrl/Core+Lib, Painter, Draw, plugin/zip/png, Core/Rpc, Core/SSL) plus `Docking` and `Core/AiCommon`.
+- ConvNet/ConvNetCtrl resolve from the sibling `ConvNetCpp` checkout; Aria from `OuluBSD/Aria` — **never** from `ai-upp` (read-only archive; policy).
+- Packages under `src/plugin/` take path-form target names: `plugin/libmt`, `plugin/tidy`, `plugin/cctz`, `plugin/webdriverxx`, `plugin/MQL4/MT4ConnectionDll`.
+- Verified 2026-12-20 on HX90 (Windows/MSVC): all 13 manifests resolve with zero `NOT FOUND`. Native compile-and-run verification is tracked as Phase D work.
 
 ## Repo rules
 

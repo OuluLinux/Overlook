@@ -57,6 +57,7 @@ class CalendarCommon : public Common {
 	int thisyear, thismonth;
 	bool ready = false;
 	bool initial_update = false;
+	bool history_running = false;
 	
 	void ParseEvent(const XmlNode& n, CalEvent& event);
 	void RefreshProbabilities();
@@ -92,6 +93,7 @@ public:
 	bool IsMajorSpeak();
 	bool IsError() {return errorcode != 0;}
 	bool IsReady() {return ready;}
+	bool IsHistoryRunning() {return history_running;}
 	
 	
 	void SetEventActualDiff(int i, double diff);

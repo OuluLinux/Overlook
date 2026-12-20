@@ -6680,7 +6680,10 @@ void Calendar::Start() {
 	ConstBuffer& src_time = GetInputBuffer(0, 4);
 	
 	CalendarCommon& cal = GetSystem().GetCommon<CalendarCommon>();
-	while (!cal.IsReady()) Sleep(100);
+	// Wait for calendar Init AND any deferred history download, so signals are
+	// never computed against a half-populated event list. This runs on a worker
+	// thread, not the boot path.
+	while (!cal.IsReady() || cal.IsHistoryRunning()) Sleep(100);
 	
 	int bars = GetBars();
 	int counted = GetCounted();

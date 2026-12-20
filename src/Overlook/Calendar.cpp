@@ -156,14 +156,25 @@ CalendarCommon::CalendarCommon() {
 
 void CalendarCommon::Init() {
 	LoadThis();
-	
+
 	if (events.GetCount() == 0) {
+		// The month-by-month history download used to run synchronously here and
+		// blocked System::Init behind the loader splash whenever forexfactory.com
+		// was unreachable (~238 monthly fetches x timeout each). Run it on a
+		// background thread instead. Flags are set before the thread starts so
+		// Start() (which skips while history_running) can never race it.
+		history_running = true;
 		initial_update = true;
-		UpdateHistory();
-		initial_update = false;
+		Thread::Start([this] {
+			UpdateHistory();
+			TrimDuplicateEvents();
+			initial_update = false;
+			history_running = false;
+		});
 	}
-	
-	TrimDuplicateEvents();
+	else {
+		TrimDuplicateEvents();
+	}
 	
 	/*VectorMap<String, int> event_titles;
 	for(int i = 0; i < events.GetCount(); i++) {
@@ -179,6 +190,8 @@ void CalendarCommon::Init() {
 }
 
 void CalendarCommon::Start() {
+	if (history_running)
+		return; // background history download owns events until it finishes
 	lock.Enter();
 	Time now = GetUtcTime();
 	initial_update = false;
@@ -469,6 +482,7 @@ void CalendarCommon::UpdateHistory() {
 	
 	Date t(begin.year, begin.month, 1);
 	int downloaded = 0;
+	int consecutive_failures = 0;
 	while (t < now) {
 		
 		String postfix = "?month=";
@@ -491,11 +505,18 @@ void CalendarCommon::UpdateHistory() {
 		thismonth = t.month;
 		thisyear = t.year;
 		
-		if (Update(postfix)) {
+		int r = Update(postfix);
+		if (r > 0 || errorcode == 0)
+			consecutive_failures = 0;
+		else if (++consecutive_failures >= 5) {
+			LOG("CalendarCommon::UpdateHistory: giving up after 5 consecutive failed months (calendar source unreachable?)");
+			break;
+		}
+		if (r) {
 			downloaded++;
 			Sleep((10 + Random(3)) * 1000);
 		}
-		
+
 		LOG("event-count: " << events.GetCount());
 		
 		int y = t.year;

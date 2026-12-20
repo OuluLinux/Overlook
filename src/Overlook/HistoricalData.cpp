@@ -27,9 +27,9 @@ void HistoricalDataImport::Import() {
 void HistoricalDataImport::ProcessZip(String path) {
 	FileUnZip unzip(path);
 	while (unzip) {
-		String filename = unzip.ReadFile();
+		String filename = unzip.GetPath();
 		if (GetFileExt(filename) == ".csv") {
-			String content = unzip.GetContent();
+			String content = unzip.ReadFile();
 			String sym_name = GetFileTitle(filename);
 			// sym_name is like DAT_ASCII_AUDCAD_M1_2007
 			// Extract AUDCAD
@@ -70,7 +70,7 @@ void HistoricalDataImport::ProcessZip(String path) {
 				t.v = parts.GetCount() > 5 ? ScanInt(parts[5]) : 0;
 			}
 		}
-		unzip.Next();
+		unzip.Skip();
 	}
 }
 

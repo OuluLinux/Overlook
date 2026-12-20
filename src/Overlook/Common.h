@@ -26,7 +26,9 @@
 #define PHASETF 9
 
 namespace Config {
+extern Upp::IniBool import_data;
 extern Upp::IniBool use_internet_m1_data;
+extern Upp::IniBool wait_mt4;
 extern Upp::IniBool have_sys_signal;
 extern Upp::IniBool fixed_tplimit;
 extern Upp::IniString arg_addr;

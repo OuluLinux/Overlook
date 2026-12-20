@@ -399,7 +399,7 @@ void CalendarCommon::UpdateAria() {
 		else ce.impact = 0;
 	}
 	
-	Sort(events);
+	Sort(events, CalEvent());
 	TrimDuplicateEvents();
 }
 

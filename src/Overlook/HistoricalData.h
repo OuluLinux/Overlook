@@ -17,7 +17,7 @@ class HistoricalDataImport {
 		Vector<Tick> ticks;
 	};
 
-	Vector<SymbolData> all_data;
+	Array<SymbolData> all_data;
 	Index<Time> master_timeline;
 
 public:

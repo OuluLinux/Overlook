@@ -45,9 +45,9 @@ System::~System() {
 }
 
 void System::Init() {
-	
+
+	MetaTrader& mt = GetMetaTrader();
 	if (!Config::import_data) {
-		MetaTrader& mt = GetMetaTrader();
 		try {
 			bool connected = mt.Init(Config::arg_addr, Config::arg_port);
 			ASSERTUSER_(!connected, "Can't connect to MT4. Is MT4Connection script activated in MT4?");

@@ -34,7 +34,16 @@ This branch (`main`) is the reconstructed, publishable history of the original r
 
 ## Historical data
 
-Free M1 bars: histdata.com (MetaTrader 1-minute format; per-symbol/per-year zips named `HISTDATA_COM_MT_<SYMBOL>_M1<YEAR>.zip`, downloaded via form POST to `/get.php`). The C++ downloader replacing the old Python/gdown flow is planned (task D4 — no Python in this project anymore); `HistoricalDataImport` (CLI `-import`) already parses the zip format into DataBridge caches.
+Free M1 bars: histdata.com (MetaTrader 1-minute format). The built-in C++ downloader (`HistDataDownloader`) replaces the old Python/gdown flow — **no Python anywhere in the toolchain**. Zips are saved as `data/<SYMBOL>/HISTDATA_COM_MT_<SYMBOL>_M1<YEAR>.zip`; `HistoricalDataImport` (CLI `-import`) parses both the current comma/dot-date CSV dialect and the legacy semicolon GDrive-era format into DataBridge caches.
+
+```
+Overlook.exe -internetdata 1                      # sweep all trading-universe symbols
+Overlook.exe -internetdata 1 -dlsymbol EURUSD     # one symbol (comma-separated list allowed)
+Overlook.exe -internetdata 1 -import              # download, then import into caches
+Overlook.exe -internetdata 0 -import              # import existing zips only
+```
+
+Downloads are resume-safe (existing zips are skipped, so an interrupted sweep just re-runs), spaced ~2.5 s apart as etiquette toward the free service, and retried with backoff. Verified live on HX90, 2026-12-20: full EURUSD 2000–2025 sweep, byte-identical to a PowerShell reference download.
 
 ## Building
 

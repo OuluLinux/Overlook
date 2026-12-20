@@ -122,11 +122,15 @@ GUI_APP_MAIN {
 		fapp.PutEol();
 	}
 	
+	String dl_symbols; // -dlsymbol subset for the histdata.com downloader
 	const Vector<String>& args = CommandLine();
 	for(int i = 1; i < args.GetCount(); i+=2) {
 		const String& s = args[i-1];
 		if (s == "-addr") {
 			Config::arg_addr = args[i];
+		}
+		else if (s == "-dlsymbol") {
+			dl_symbols = args[i];
 		}
 		else if (s == "-port") {
 			Config::arg_port = ScanInt(args[i]);
@@ -156,8 +160,23 @@ GUI_APP_MAIN {
 		if (loader.fail) return;
 		
 		if (Config::import_data) {
+			// -internetdata 1 refreshes data/<SYMBOL>/*.zip from histdata.com
+			// before the import consumes them (resume-safe: existing zips skip).
+			if (Config::use_internet_m1_data) {
+				HistDataDownloader dl;
+				dl.SetFilter(dl_symbols);
+				dl.DownloadAll();
+			}
 			HistoricalDataImport hdi;
 			hdi.Import();
+			return;
+		}
+
+		// Download-only mode: -internetdata 1 without -import just fetches zips.
+		if (Config::use_internet_m1_data) {
+			HistDataDownloader dl;
+			dl.SetFilter(dl_symbols);
+			dl.DownloadAll();
 			return;
 		}
 		

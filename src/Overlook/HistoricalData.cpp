@@ -31,8 +31,10 @@ void HistoricalDataImport::ProcessZip(String path) {
 		if (GetFileExt(filename) == ".csv") {
 			String content = unzip.ReadFile();
 			String sym_name = GetFileTitle(filename);
-			// sym_name is like DAT_ASCII_AUDCAD_M1_2007
-			// Extract AUDCAD
+			// sym_name is like DAT_ASCII_AUDCAD_M1_2007 (GDrive-era zips) or
+			// DAT_MT_AUDCAD_M1_2007 (current histdata.com zips)
+			// Extract AUDCAD — the pair sits between the 2nd and 3rd underscores
+			// in both naming schemes.
 			int first_underscore = sym_name.Find('_', 0);
 			int second_underscore = sym_name.Find('_', first_underscore + 1);
 			int third_underscore = sym_name.Find('_', second_underscore + 1);
@@ -54,20 +56,49 @@ void HistoricalDataImport::ProcessZip(String path) {
 			while (!ss.IsEof()) {
 				String line = ss.GetLine();
 				if (line.IsEmpty()) continue;
-				
-				// 20070930 170000;0.883200;0.883200;0.883200;0.883200;0
-				Vector<String> parts = Split(line, ';');
-				if (parts.GetCount() < 5) continue;
-				
+
+				Time tt = Null;
+				double o = 0, h = 0, l = 0, c = 0;
+				int v = 0;
+
+				if (line.Find(';') != -1) {
+					// Legacy MT4 ASCII export (GDrive era, semicolon-separated):
+					// 20070930 170000;0.883200;0.883200;0.883200;0.883200;0
+					Vector<String> parts = Split(line, ';');
+					if (parts.GetCount() < 5) continue;
+					String ts = parts[0];
+					if (ts.GetLength() < 15) continue;
+					tt = Time(ScanInt(ts.Left(4)), ScanInt(ts.Mid(4, 2)), ScanInt(ts.Mid(6, 2)),
+							  ScanInt(ts.Mid(9, 2)), ScanInt(ts.Mid(11, 2)), ScanInt(ts.Mid(13, 2)));
+					o = ScanDouble(parts[1]);
+					h = ScanDouble(parts[2]);
+					l = ScanDouble(parts[3]);
+					c = ScanDouble(parts[4]);
+					v = parts.GetCount() > 5 ? ScanInt(parts[5]) : 0;
+				}
+				else {
+					// Current histdata.com CSV (comma-separated, dot date, minute resolution):
+					// 2000.05.30,17:27,0.930200,0.930200,0.930200,0.930200,0
+					Vector<String> parts = Split(line, ',');
+					if (parts.GetCount() < 6) continue;
+					String d = parts[0], tm = parts[1];
+					if (d.GetLength() < 10 || tm.GetLength() < 5) continue;
+					tt = Time(ScanInt(d.Left(4)), ScanInt(d.Mid(5, 2)), ScanInt(d.Mid(8, 2)),
+							  ScanInt(tm.Left(2)), ScanInt(tm.Mid(3, 2)), 0);
+					o = ScanDouble(parts[2]);
+					h = ScanDouble(parts[3]);
+					l = ScanDouble(parts[4]);
+					c = ScanDouble(parts[5]);
+					v = parts.GetCount() > 6 ? ScanInt(parts[6]) : 0;
+				}
+
 				Tick& t = sd->ticks.Add();
-				String ts = parts[0];
-				t.t = Time(ScanInt(ts.Left(4)), ScanInt(ts.Mid(4, 2)), ScanInt(ts.Mid(6, 2)),
-						   ScanInt(ts.Mid(9, 2)), ScanInt(ts.Mid(11, 2)), ScanInt(ts.Mid(13, 2)));
-				t.o = ScanDouble(parts[1]);
-				t.h = ScanDouble(parts[2]);
-				t.l = ScanDouble(parts[3]);
-				t.c = ScanDouble(parts[4]);
-				t.v = parts.GetCount() > 5 ? ScanInt(parts[5]) : 0;
+				t.t = tt;
+				t.o = o;
+				t.h = h;
+				t.l = l;
+				t.c = c;
+				t.v = v;
 			}
 		}
 		unzip.Skip();
@@ -162,6 +193,274 @@ void HistoricalDataImport::ExportToCache() {
 		
 		db->StoreCache();
 	}
+}
+
+// ---------------------------------------------------------------------------
+// HistDataDownloader — free M1 bar data from histdata.com
+//
+// Replaces the deprecated script/download_data.py + gdown + Google Drive flow
+// (hard rule: no Python in this project anymore). Protocol verified live on
+// 2026-12-20:
+//
+//   1. GET https://www.histdata.com/download-free-forex-historical-data/
+//          ?/metatrader/1-minute-bar-quotes/<SYM>[/<YEAR>]
+//      The per-year page embeds a hidden <form id="file_down" action="/get.php">
+//      whose fields are: tk (per-page token), date, datemonth, platform=MT,
+//      timeframe=M1, fxpair. The tk is scoped to that exact page — it must be
+//      re-fetched for every symbol/year.
+//   2. POST https://www.histdata.com/get.php with those fields urlencoded.
+//      The server REQUIRES Referer = the year page URL and a browser-like
+//      User-Agent; without them it answers "200 OK" with an empty body.
+//      No session cookies are needed. The reply is the zip itself
+//      (application/octet-stream, gzip+chunked on the wire; U++ inflates it).
+//
+// Zips land in data/<SYMBOL>/HISTDATA_COM_MT_<SYM>_M1<YEAR>.zip, exactly where
+// HistoricalDataImport::Import() already looks. Re-runs skip existing files,
+// so an interrupted sweep simply resumes. Requests are spaced out (etiquette
+// for the free service) and retried with backoff.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Case conversion goes through WString — U++'s safe Unicode path. Per-byte
+// tolower()/toupper() would corrupt multibyte UTF-8 sequences, so never do
+// that on a String directly. CharSet.h provides the WString-level
+// ToLower/ToUpper; WString::ToString() converts back.
+String LowerStr(const String& s) {
+	return ToLower(s.ToWString()).ToString();
+}
+
+String UpperStr(const String& s) {
+	return ToUpper(s.ToWString()).ToString();
+}
+
+const char *HISTDATA_UA     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+const char *HISTDATA_BASE   = "https://www.histdata.com/download-free-forex-historical-data/?/metatrader/1-minute-bar-quotes/";
+const char *HISTDATA_GETPHP = "https://www.histdata.com/get.php";
+
+// Politeness pause between network-touching downloads (histdata.com is a free
+// service; sweeping ~20 pairs x ~25 years must not look like a hammering bot).
+const int DOWNLOAD_DELAY_MS = 2500;
+const int DOWNLOAD_RETRY_MS[3] = {5000, 15000, 30000};
+
+String ZipPathFor(const String& sym, int year) {
+	String dir = AppendFileName(AppendFileName(GetCurrentDirectory(), "data"), sym);
+	RealizeDirectory(dir);
+	return AppendFileName(dir, "HISTDATA_COM_MT_" + sym + "_M1" + IntStr(year) + ".zip");
+}
+
+// Simple synchronous GET of an HTML page. Returns false on transport/HTTP error.
+bool FetchPage(const String& url, String& out_html) {
+	HttpRequest h;
+	h.Url(url);
+	h.UserAgent(HISTDATA_UA);
+	h.Header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+	h.Header("Accept-Language", "en-US,en;q=0.5");
+	h.MaxContentSize(8 << 20);
+	h.RequestTimeout(60000);
+	out_html = h.Execute();
+	if (!h.IsSuccess()) {
+		LOG("HistData: page fetch failed " << url << " : " << h.GetErrorDesc());
+		return false;
+	}
+	return true;
+}
+
+// Pull one attribute value out of an HTML tag: name="value" or name='value'.
+String TagAttr(const String& tag, const char* attr) {
+	String needle = String(attr) + "=\"";
+	int i = tag.Find(needle);
+	if (i == -1) return Null;
+	i += needle.GetLength();
+	int j = tag.Find('"', i);
+	if (j == -1) return Null;
+	return tag.Mid(i, j - i);
+}
+
+// Extract the hidden input fields of <form id="<form_id>" ...> ... </form>.
+// Used to lift tk/date/datemonth/platform/timeframe/fxpair off the year page.
+bool ExtractFormFields(const String& html, const String& form_id, VectorMap<String, String>& fields) {
+	fields.Clear();
+	String open_tag = "<form id=\"" + form_id + "\"";
+	int start = html.Find(open_tag);
+	if (start == -1) return false;
+	int end = html.Find("</form>", start);
+	if (end == -1) return false;
+
+	int pos = start;
+	while ((pos = html.Find("<input", pos)) != -1 && pos < end) {
+		int tag_end = html.Find('>', pos);
+		if (tag_end == -1 || tag_end > end) break;
+		String tag = html.Mid(pos, tag_end - pos + 1);
+		String name  = TagAttr(tag, "name");
+		String value = TagAttr(tag, "value");
+		if (!name.IsEmpty() && !IsNull(value))
+			fields.GetAdd(name) = value;
+		pos = tag_end + 1;
+	}
+	return fields.GetCount() > 0;
+}
+
+// Join fields into an application/x-www-form-urlencoded body. The field values
+// on this site are alphanumeric (hex token, dates, pair names), but encode
+// anyway so nothing can ever break the request line.
+String BuildPostBody(const VectorMap<String, String>& fields) {
+	String body;
+	for (int i = 0; i < fields.GetCount(); i++) {
+		if (i) body << "&";
+		const String& k = fields.GetKey(i);
+		body << UrlEncode(k) << "=" << UrlEncode(fields.Get(k));
+	}
+	return body;
+}
+
+} // anonymous namespace
+
+Vector<int> HistDataDownloader::ListYears(const String& sym) {
+	// The symbol-level page lists every available period as links shaped like
+	// .../1-minute-bar-quotes/eurusd/2026/11 (or .../eurusd/2000 for whole
+	// years). Harvest the distinct 4-digit years from those hrefs.
+	String url = String(HISTDATA_BASE) + sym;
+	String html;
+	Vector<int> years;
+	if (!FetchPage(url, html))
+		return years;
+
+	Index<int> seen;
+	const String token = "1-minute-bar-quotes/" + LowerStr(sym) + "/";
+	int pos = 0;
+	for (;;) {
+		pos = html.Find(token, pos);
+		if (pos == -1) break;
+		// The href continues as <pair>/<year>[/<month>]> — take the first
+		// 4-digit run after the pair segment as the year, stopping at tag
+		// boundaries so links without a year are skipped harmlessly.
+		int p = pos + token.GetLength();
+		while (p < html.GetCount() && !IsDigit(html[p])) {
+			if (html[p] == '"' || html[p] == '<') break;
+			p++;
+		}
+		if (p < html.GetCount() && IsDigit(html[p])) {
+			int r = p;
+			while (r < html.GetCount() && IsDigit(html[r])) r++;
+			if (r - p == 4) {
+				int year = ScanInt(html.Mid(p, 4));
+				// FindAdd, not Add: this U++ fork's Index::Add is a blind
+				// append; month links repeat the same year many times.
+				if (year >= 1990 && year <= 2100)
+					seen.FindAdd(year);
+			}
+			pos = r;
+		}
+		else {
+			pos = p; // strictly past the token start -> loop always advances
+		}
+	}
+
+	years = seen.PickKeys();
+	Sort(years);
+	return years;
+}
+
+bool HistDataDownloader::DownloadYear(const String& sym, int year) {
+	String path = ZipPathFor(sym, year);
+	if (FileExists(path)) {
+		LOG("HistData: " << sym << " " << year << " already present, skipping");
+		return true;
+	}
+
+	String page_url = String(HISTDATA_BASE) + sym + "/" + IntStr(year);
+
+	for (int attempt = 0; attempt < 3; attempt++) {
+		if (attempt)
+			Sleep(DOWNLOAD_RETRY_MS[attempt - 1]);
+
+		// Step 1: the year page carries a fresh per-page token (tk).
+		String html;
+		if (!FetchPage(page_url, html))
+			continue;
+
+		VectorMap<String, String> fields;
+		if (!ExtractFormFields(html, "file_down", fields) || fields.Find("tk") == -1) {
+			LOG("HistData: no download form on " << page_url << " -- year unavailable?");
+			return false; // pointless to retry a page without the form
+		}
+
+		// Step 2: POST the fields back to get.php. Referer is mandatory —
+		// without it histdata.com returns an empty 200 instead of the zip.
+		HttpRequest h;
+		h.Url(HISTDATA_GETPHP);
+		h.UserAgent(HISTDATA_UA);
+		h.Header("Accept", "*/*");
+		h.Header("Accept-Language", "en-US,en;q=0.5");
+		h.Header("Origin", "https://www.histdata.com");
+		h.Header("Referer", page_url);
+		h.ContentType("application/x-www-form-urlencoded");
+		h.Post(BuildPostBody(fields)); // POST() + body in one call
+		h.MaxContentSize(64 << 20);
+		h.RequestTimeout(180000);
+
+		String content = h.Execute();
+		if (h.IsSuccess() && content.GetCount() > 10240) {
+			FileOut fo(path);
+			fo << content; // length-based put: binary-safe, NULs included
+			fo.Close();
+			Cout() << "HistData: " << sym << " " << year << " -> saved " << content.GetCount() << " bytes\n";
+			return true;
+		}
+		LOG("HistData: " << sym << " " << year << " attempt " << (attempt + 1)
+		    << " rejected (status=" << h.GetStatusCode() << " bytes=" << content.GetCount()
+		    << " err=" << h.GetErrorDesc() << ")");
+	}
+
+	Cout() << "HistData: " << sym << " " << year << " FAILED after retries\n";
+	return false;
+}
+
+void HistDataDownloader::DownloadAll() {
+	// Target symbols: explicit -dlsymbol filter, else the trading universe
+	// hardcoded in System's constructor (allowed_symbols).
+	Vector<String> syms;
+	if (!filter_symbols.IsEmpty()) {
+		Vector<String> parts = Split(filter_symbols, ',');
+		for (int i = 0; i < parts.GetCount(); i++) {
+			String s = UpperStr(TrimBoth(parts[i]));
+			if (!s.IsEmpty()) syms.Add(s);
+		}
+	}
+	else {
+		const Index<String>& allowed = GetSystem().GetAllowedSymbols();
+		for (int i = 0; i < allowed.GetCount(); i++)
+			syms.Add(allowed[i]);
+	}
+
+	Cout() << "HistData: sweeping " << syms.GetCount() << " symbol(s)\n";
+	int saved = 0, skipped = 0, failed = 0;
+
+	for (int i = 0; i < syms.GetCount(); i++) {
+		const String& sym = syms[i];
+		Cout() << "HistData: " << sym << " -- listing available years...\n";
+		Vector<int> years = ListYears(sym);
+		if (years.IsEmpty()) {
+			Cout() << "HistData: " << sym << " -- no year list found, skipping\n";
+			continue;
+		}
+
+		for (int j = 0; j < years.GetCount(); j++) {
+			bool existed = FileExists(ZipPathFor(sym, years[j]));
+			bool ok = DownloadYear(sym, years[j]);
+			if (!existed) {
+				if (ok) saved++;
+				else    failed++;
+				Sleep(DOWNLOAD_DELAY_MS + Random(1500)); // politeness between real downloads
+			}
+			else skipped++;
+		}
+	}
+
+	Cout() << "HistData: done — saved=" << saved << " skipped=" << skipped
+	       << " failed=" << failed << " (re-run resumes where it left off)\n";
+	LOG("HistData: sweep finished saved=" << saved << " skipped=" << skipped << " failed=" << failed);
 }
 
 }

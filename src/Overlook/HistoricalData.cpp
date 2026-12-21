@@ -1,5 +1,6 @@
 #include "Overlook.h"
 #include <plugin/zip/zip.h>
+#include "Provenance.h"
 
 namespace Overlook {
 
@@ -380,6 +381,14 @@ void HistoricalDataImport::ExportToCache() {
 		double last_o = 0, last_l = 0, last_h = 0, last_v = 0;
 		bool first = true;
 
+		// Provenance sidecar (P2): every row gets its origin code as it is
+		// filled. Exact-match ticks are IMPORT_REAL_M1; everything else in
+		// this pass -- the pre-first-tick prefix, minute gaps inside coverage,
+		// and the post-last-tick carry tail -- is EMPTY by definition (no real
+		// data lives in that slot). prov.bin lands next to core.bin so merge
+		// passes never have to guess which rows they may overwrite.
+		Prov::Writer pw;
+
 		for (int j = 0; j < master_timeline.GetCount(); j++) {
 			Time t = master_timeline[j];
 			bool is_new = false;
@@ -422,6 +431,7 @@ void HistoricalDataImport::ExportToCache() {
 			vol_buf.Set(j, last_v);
 			time_buf.Set(j, t.Get() - Time(1970, 1, 1).Get());
 			new_buf.Set(j, is_new ? 1.0 : 0.0);
+			pw.Add(is_new ? PROV_IMPORT_REAL_M1 : PROV_EMPTY);
 
 			if (j % 2000000 == 0)
 				ReportLn("  filling " + sd.name + " row " + IntStr(j) + "/" + IntStr(master_timeline.GetCount()));
@@ -444,6 +454,30 @@ void HistoricalDataImport::ExportToCache() {
 		db->SetBarAccounting(master_timeline.GetCount());
 		ReportLn("  storing cache " + sd.name + "...");
 		db->StoreCache();
+
+		// Provenance sidecar: writer rows must equal the stored buffer length
+		// (any drift means the fill loop and SetCount disagreed -- refuse to
+		// store a misaligned prov.bin), then round-trip Load it back so a
+		// corrupt write shows up in the report immediately, not in P3.
+		String cdir = db->GetCacheDirectory();
+		if (pw.Rows() != master_timeline.GetCount()) {
+			ReportLn("  PROV WARNING " + sd.name + ": writer rows=" + IntStr(pw.Rows())
+			         + " != timeline rows=" + IntStr(master_timeline.GetCount())
+			         + " -- prov.bin NOT stored");
+		}
+		else if (!pw.Save(cdir)) {
+			ReportLn("  PROV WARNING " + sd.name + ": prov.bin save failed in " + cdir);
+		}
+		else {
+			Vector<Prov::Run> rt;
+			int rt_rows = 0;
+			String rt_census;
+			ReportLn("  PROV " + sd.name + " tf=M1 rows=" + IntStr(pw.Rows())
+			         + " runs=" + IntStr(pw.Runs().GetCount()) + " " + pw.Census()
+			         + (Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == pw.Rows()
+			            ? " | reload OK" : " | RELOAD FAILED"));
+		}
+
 		ReportLn("  CACHE STORED " + sd.name + " sym_id=" + IntStr(sym_id)
 		         + " rows=" + IntStr(master_timeline.GetCount()));
 	}
@@ -515,6 +549,14 @@ void HistoricalDataImport::ExportToCache() {
 				int bi = 0;
 				double last_o = 0, last_l = 0, last_h = 0, last_v = 0;
 				bool first = true;
+
+				// Provenance (P2): buckets built purely from imported histdata
+				// M1 ticks are AGG_FROM_REAL_M1; grid slots without an exact
+				// bucket are EMPTY. The AGG_FROM_REAL_M1 label stays valid only
+				// while this exporter's sole M1 source is the import -- once P3
+				// merges server .hst / staircase-synth rows into M1, affected
+				// buckets must be reclassified AGG_MIXED from the M1 sidecar.
+				Prov::Writer tpw;
 				for (int j = 0; j < n; j++) {
 					Time g = grid_sorted[j];
 					bool is_new = false;
@@ -542,6 +584,7 @@ void HistoricalDataImport::ExportToCache() {
 					vol_buf.Set(j, last_v);
 					time_buf.Set(j, g.Get() - Time(1970, 1, 1).Get());
 					new_buf.Set(j, is_new ? 1.0 : 0.0);
+					tpw.Add(is_new ? PROV_AGG_FROM_REAL_M1 : PROV_EMPTY);
 				}
 
 				if (bi != bars.GetCount())
@@ -557,6 +600,29 @@ void HistoricalDataImport::ExportToCache() {
 				// faster-TF count stamped by the pre-fill Refresh stretch.
 				db->SetBarAccounting(n);
 				db->StoreCache();
+
+				// Same sidecar discipline as M1: row-count guard + reload audit.
+				String cdir = db->GetCacheDirectory();
+				if (tpw.Rows() != n) {
+					ReportLn("  PROV WARNING " + sd.name + " tf=" + IntStr(tfi)
+					         + ": writer rows=" + IntStr(tpw.Rows()) + " != grid rows="
+					         + IntStr(n) + " -- prov.bin NOT stored");
+				}
+				else if (!tpw.Save(cdir)) {
+					ReportLn("  PROV WARNING " + sd.name + " tf=" + IntStr(tfi)
+					         + ": prov.bin save failed in " + cdir);
+				}
+				else {
+					Vector<Prov::Run> rt;
+					int rt_rows = 0;
+					String rt_census;
+					ReportLn("  PROV " + sd.name + " tf=" + sys.GetPeriodString(tfi)
+					         + " rows=" + IntStr(tpw.Rows()) + " runs=" + IntStr(tpw.Runs().GetCount())
+					         + " " + tpw.Census()
+					         + (Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == tpw.Rows()
+					            ? " | reload OK" : " | RELOAD FAILED"));
+				}
+
 				ReportLn("  TF CACHE STORED " + sd.name + " tf=" + IntStr(tfi)
 				         + " (" + sys.GetPeriodString(tfi) + ") sym_id=" + IntStr(sym_ids[i])
 				         + " rows=" + IntStr(n));

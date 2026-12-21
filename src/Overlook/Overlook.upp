@@ -54,6 +54,8 @@ file
 	Utils.cpp,
 	HistoricalData.h,
 	HistoricalData.cpp,
+	Provenance.h,
+	Provenance.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

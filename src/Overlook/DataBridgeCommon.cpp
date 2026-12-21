@@ -6,8 +6,11 @@ DataBridgeCommon::DataBridgeCommon() {
 	inited = false;
 	sym_count = -1;
 	cursor = 0;
-	
+	spread_synced_pos = 0;
+	spread_stores = 0;
+
 	LoadThis();
+	LoadSpreadCache();
 }
 
 void DataBridgeCommon::InspectInit() {
@@ -116,7 +119,9 @@ void DataBridgeCommon::Init() {
 	}
 	
 	points.SetCount(sym_count, 0.0001);
-	
+
+	EnsureSpreadLayout();
+
 	int tf_count = sys.GetPeriodCount();
 	loaded.SetCount(sym_count * tf_count, false);
 	
@@ -287,16 +292,25 @@ void DataBridgeCommon::RefreshAskBidData(bool forced) {
 	FileIn src(local_askbid_file);
 	ASSERTEXC(src.IsOpen() && src.GetSize());
 	int data_size = (int)src.GetSize(); // No >2Gt files expected
-	
+
+	// Spread-recording guard (issue #2): if askbid.bin was replaced or
+	// truncated since the last run, the saved offset is meaningless -- refold
+	// from byte 0 so no sample is skipped or misattributed.
+	if (spread_synced_pos > data_size)
+		spread_synced_pos = 0;
+
+	MetaTrader& mt = GetMetaTrader();
+
 	src.Seek(cursor);
-	
+
 	int added = 0;
 	int struct_size = 4 + 6 + 8 + 8;
 	String src_id;
 	while ((cursor + struct_size) <= data_size) {
+		int rec_pos = cursor; // byte offset this record started at (fold guard)
 		int timestamp;
 		src.Get(&timestamp, 4);
-		
+
 		src_id = "";
 		for(int i = 0; i < 6; i++) {
 			char c;
@@ -316,19 +330,169 @@ void DataBridgeCommon::RefreshAskBidData(bool forced) {
 				src.Get(&ab.b, 8); // ask
 				src.Get(&ab.c, 8); // bid
 				added++;
+
+				// Fold into the weekday x hour spread aggregates (issue #2).
+				// The RAM tick cache above is temp-only and gets replayed from
+				// byte 0 every run; spread_synced_pos keeps the folding
+				// idempotent across restarts. Buckets use UTC time to match
+				// SyncData's weekend/phase semantics. Non-positive spreads are
+				// bad ticks, not data -- skipped.
+				if (rec_pos >= spread_synced_pos) {
+					double sprd = ab.b - ab.c;
+					if (sprd > 0) {
+						Time ut = mt.GetTimeToUtc(ab.a);
+						AddSpreadSample(i, ut, sprd);
+					}
+				}
 			}
 			else src.SeekCur(8+8);
 		}
 		else src.SeekCur(8+8);
-		
+
 		cursor += struct_size;
 	}
-	
+
 	//ReleaseLog("RefreshAskBidData added " + IntStr(added));
-	
+
+	if (added > 0) {
+		spread_synced_pos = cursor;
+		// Throttled persistence: the first store of a run goes out immediately
+		// (visible audit point), later ones at most once a minute. Lost window
+		// on an unclean exit is <= 1 min of samples folded into averages.
+		if (spread_stores == 0 || since_last_spread_store.Elapsed() >= 60000) {
+			StoreSpreadCache();
+			since_last_spread_store.Reset();
+			if (++spread_stores == 1)
+				ReleaseLog("MEMDBG spreads folded: pos=" + IntStr64(spread_synced_pos) + " syms=" + IntStr(spread_syms.GetCount()));
+		}
+	}
+
 	since_last_askbid_refresh.Reset();
-	
+
 	lock.Leave();
+}
+
+// ---- Spread recording (mgr issue #2) ------------------------------------
+// Weekday x hour averages of (ask - bid), recorded separately from price
+// data. See the member comments in DataBridge.h for the persistence design.
+
+static const int SPREAD_CELLS = 7 * 24; // wday * 24 + hour
+
+void DataBridgeCommon::LoadSpreadCache() {
+	String file = GetOverlookFile("spreadcache.bin");
+	FileIn in(file);
+	if (!in.IsOpen())
+		return; // first run ever -- aggregates start empty, fold begins at pos 0
+
+	int version = 0;
+	in % version % spread_synced_pos % spread_syms % spread_sum % spread_count;
+
+	// Any inconsistency (old format, partial write, hand-edited file) discards
+	// the cache rather than trusting misaligned rows; folding restarts from 0.
+	if (version != 1 ||
+	    spread_sum.GetCount() != spread_syms.GetCount() * SPREAD_CELLS ||
+	    spread_count.GetCount() != spread_syms.GetCount() * SPREAD_CELLS) {
+		spread_syms.Clear();
+		spread_sum.Clear();
+		spread_count.Clear();
+		spread_synced_pos = 0;
+	}
+}
+
+void DataBridgeCommon::StoreSpreadCache() {
+	String file = GetOverlookFile("spreadcache.bin");
+	FileOut out(file);
+	if (!out.IsOpen())
+		return;
+	int version = 1;
+	out % version % spread_synced_pos % spread_syms % spread_sum % spread_count;
+}
+
+void DataBridgeCommon::EnsureSpreadLayout() {
+	if (spread_synced_pos == 0 && spread_syms.IsEmpty()) {
+		// Nothing recorded yet: fresh grid over the current symbol list.
+		spread_syms.Clear();
+		spread_sum.SetCount(sym_count * SPREAD_CELLS, 0);
+		spread_count.SetCount(sym_count * SPREAD_CELLS, 0);
+		MetaTrader& mt = GetMetaTrader();
+		for(int i = 0; i < sym_count; i++)
+			spread_syms.Add(mt.GetSymbol(i).name);
+		return;
+	}
+
+	// Remap recorded rows onto the current symbol list by NAME (a broker can
+	// add/remove/reorder symbols between runs). Vector copy-assignment is
+	// deleted in this U++ fork, so old contents go through element-wise Add()
+	// into temporaries -- no assignment operators anywhere.
+	Vector<String> old_names;
+	Vector<double> old_sum;
+	Vector<int64>  old_count;
+	old_names.SetCount(spread_syms.GetCount());
+	for(int i = 0; i < spread_syms.GetCount(); i++)
+		old_names.Add(spread_syms[i]);
+	old_sum.SetCount(spread_sum.GetCount());
+	for(int i = 0; i < spread_sum.GetCount(); i++)
+		old_sum.Add(spread_sum[i]);
+	old_count.SetCount(spread_count.GetCount());
+	for(int i = 0; i < spread_count.GetCount(); i++)
+		old_count.Add(spread_count[i]);
+
+	spread_syms.Clear();
+	spread_sum.Clear();
+	spread_count.Clear();
+	spread_sum.SetCount(sym_count * SPREAD_CELLS, 0);
+	spread_count.SetCount(sym_count * SPREAD_CELLS, 0);
+
+	MetaTrader& mt = GetMetaTrader();
+	for(int i = 0; i < sym_count; i++) {
+		const String& name = mt.GetSymbol(i).name;
+		spread_syms.Add(name);
+		int old = -1; // Vector::Find does not exist in this U++ fork
+		for(int k = 0; k < old_names.GetCount() && old < 0; k++)
+			if (old_names[k] == name)
+				old = k;
+		if (old >= 0) {
+			for(int c = 0; c < SPREAD_CELLS; c++) {
+				spread_sum[i * SPREAD_CELLS + c]   = old_sum[old * SPREAD_CELLS + c];
+				spread_count[i * SPREAD_CELLS + c] = old_count[old * SPREAD_CELLS + c];
+			}
+		}
+	}
+	// Note: rows whose symbol vanished stay folded away with their sums; if
+	// the broker re-adds the same symbol later its history resumes from zero.
+}
+
+void DataBridgeCommon::AddSpreadSample(int sym, const Time& utc, double spread) {
+	if (sym < 0 || sym >= sym_count)
+		return;
+	int wday = DayOfWeek(utc);
+	if (wday < 0 || wday > 6)
+		return;
+	if (utc.hour < 0 || utc.hour > 23)
+		return;
+	int cell = sym * SPREAD_CELLS + wday * 24 + utc.hour;
+	spread_sum[cell] += spread;
+	spread_count[cell]++;
+}
+
+double DataBridgeCommon::GetSpreadAverage(int sym, int wday, int hour) const {
+	if (sym < 0 || sym >= sym_count || wday < 0 || wday > 6 || hour < 0 || hour > 23)
+		return 0;
+	if (spread_sum.IsEmpty())
+		return 0;
+	int64 n = spread_count[sym * SPREAD_CELLS + wday * 24 + hour];
+	if (n <= 0)
+		return 0;
+	return spread_sum[sym * SPREAD_CELLS + wday * 24 + hour] / (double)n;
+}
+
+int64 DataBridgeCommon::GetSpreadSampleCount(int sym, int wday, int hour) const {
+	if (sym < 0 || sym >= sym_count || wday < 0 || wday > 6 || hour < 0 || hour > 23)
+		return 0;
+	if (spread_count.IsEmpty())
+		return 0;
+	int64 n = spread_count[sym * SPREAD_CELLS + wday * 24 + hour];
+	return n < 0 ? 0 : n;
 }
 
 void DataBridgeCommon::RefreshTimeBuffers() {

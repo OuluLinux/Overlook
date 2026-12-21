@@ -18,7 +18,22 @@ protected:
 	// Persistent
 	Vector<Buffer> time_bufs;
 	Vector<Index<Time> > idx;
-	
+
+	// Persistent (mgr issue #2): spread samples recorded SEPARATELY from price
+	// data as weekday x hour averages of (ask - bid), so months of normal runs
+	// accumulate into a picture of when spreads widen -- the input realistic
+	// scalping simulation needs. Rows are keyed by broker symbol NAME (spread_syms)
+	// and remapped whenever the symbol list changes. spread_synced_pos is the
+	// askbid.bin byte offset already folded into the sums: RefreshAskBidData
+	// replays the file from byte 0 every run (the RAM tick cache is temp-only),
+	// and this guard makes replay idempotent instead of double-counting.
+	// Kept in its own tmp/spreadcache.bin -- DataBridgeCommon.bin's format stays
+	// untouched.
+	Vector<String> spread_syms;
+	Vector<double> spread_sum;    // [sym][wday*24+hour]
+	Vector<int64>  spread_count;  // [sym][wday*24+hour]
+	int64 spread_synced_pos;
+
 	// Temp
 	typedef Tuple3<Time, double, double> AskBid;
 	Vector<Vector<AskBid> > data;
@@ -29,6 +44,8 @@ protected:
 	Index<String> short_ids;
 	String account_server;
 	TimeStop since_last_askbid_refresh;
+	TimeStop since_last_spread_store;
+	int spread_stores;
 	int sym_count;
 	int cursor;
 	bool connected;
@@ -66,7 +83,15 @@ public:
 	void LoadThis() {LoadFromFile(*this, GetOverlookFile("DataBridgeCommon.bin"));}
 	void StoreThis() {StoreToFile(*this, GetOverlookFile("DataBridgeCommon.bin"));}
 	void GetAskBid(const Time& shift, int sym, double& ask, double& bid);
-	
+
+	// Spread recording (mgr issue #2)
+	void LoadSpreadCache();
+	void StoreSpreadCache();
+	void EnsureSpreadLayout(); // size/remap rows to the current symbol list
+	void AddSpreadSample(int sym, const Time& utc, double spread);
+	double GetSpreadAverage(int sym, int wday, int hour) const; // 0 when no samples
+	int64 GetSpreadSampleCount(int sym, int wday, int hour) const;
+
 	Mutex lock;
 };
 

@@ -13,19 +13,41 @@ public:
 		int v;
 	};
 
-	struct SymbolData {
-		String name;
-		Vector<Tick> ticks;
-	};
-
 private:
-	Array<SymbolData> all_data;
-	Index<Time> master_timeline;
+	// Streaming pipeline (OOM hardening 2026-12-21): the old design held every
+	// parsed tick of every pair in RAM (~7 GB for the 21-pair catalog) plus
+	// full per-TF AggBar expansions on top, and died with STATUS_BREAKPOINT
+	// mid-export. Now each symbol folder is parsed into cur_ticks alone,
+	// sorted, staged as binary under tmp/, fed into the union timeline and
+	// the prebuilt higher-TF grid indices, then FREED. Export streams one
+	// staged symbol back at a time, so peak residency drops to roughly one
+	// symbol (~9.3M ticks ~= 450 MB) regardless of catalog size -- which also
+	// keeps the design viable once P3/P4 add server-history sources.
+	String cur_sym;                 // pair name (folder) currently staging
+	Vector<Tick> cur_ticks;         // in-RAM accumulator for cur_sym
+	Vector<String> symbols;         // finalized pairs, scan order
+
+	Index<Time> master_keys;        // union minute timeline accumulated during parse
+	Vector<Time> master_sorted;     // materialized sorted fill grid
+
+	struct TfPeriod : Moveable<TfPeriod> { // one broker period > M1 + its parse-time grid
+		int tfi;                    // index into the System period table
+		int mins;                   // bucket length in minutes
+		String name;                // e.g. "H1"
+		Index<Time> grid;           // union of floored bucket starts over all symbols
+	};
+	Vector<TfPeriod> tf_periods;    // supported periods only; built while parsing
+
+	String TicksPath(const String& sym) const;   // tmp/<SYM>.m1t  (full tick records)
+	String TimesPath(const String& sym) const;   // tmp/<SYM>.times (sorted u64 epochs)
+	void InitTfPeriods();           // harvest+validate broker period table once
+	void FinalizeSymbol();          // sort acc -> stage files -> feed indices -> free
+	bool LoadTicks(const String& sym, Vector<Tick>& out); // stream back from stage
 
 public:
 	void Import();
-	void ProcessZip(String path);
-	void BuildMasterTimeline();
+	void ProcessZip(String path);   // parses CSV entries into cur_ticks
+	void BuildMasterTimeline();     // materializes master_sorted from master_keys
 	void ExportToCache();
 };
 

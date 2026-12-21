@@ -1,4 +1,4 @@
-#include "Overlook.h"
+﻿#include "Overlook.h"
 #include <plugin/zip/zip.h>
 #include "Provenance.h"
 
@@ -22,10 +22,29 @@ void ReportLn(const String& line) {
 
 } // anonymous namespace
 
+// Forward declarations -- definitions live in the aggregation-helper block
+// below; FinalizeSymbol needs them while staging each symbol.
+namespace {
+	bool PeriodSupported(int mins);
+	bool FloorBucket(const Time& t, int mins, Time& out);
+}
+
 void HistoricalDataImport::Import() {
 	String data_dir = AppendFileName(GetCurrentDirectory(), "data");
 	g_import_report = new FileOut(GetOverlookFile("import-report.txt"));
 	ReportLn("IMPORT START data_dir=" + data_dir);
+
+	// Crash-leftover hygiene: a previously OOM-killed run can leave stage
+	// files behind; every symbol re-stages from scratch anyway, so purge first
+	// and never mix old and new records.
+	{
+		FindFile fc(AppendFileName(GetOverlookFile(""), "*.m1t"));
+		while (fc) { String p = fc.GetPath(); fc.Next(); DeleteFile(p); }
+		FindFile ft(AppendFileName(GetOverlookFile(""), "*.times"));
+		while (ft) { String p = ft.GetPath(); ft.Next(); DeleteFile(p); }
+	}
+
+	InitTfPeriods();
 
 	int folders = 0, zips = 0;
 	FindFile ff(AppendFileName(data_dir, "*"));
@@ -35,27 +54,141 @@ void HistoricalDataImport::Import() {
 			String sym_name = ff.GetName();
 			String sym_dir = ff.GetPath();
 
+			cur_sym = sym_name;
+			cur_ticks.Clear();
+
 			FindFile fzip(AppendFileName(sym_dir, "*.zip"));
 			while (fzip) {
 				zips++;
 				ProcessZip(fzip.GetPath());
 				fzip.Next();
 			}
-			ReportLn("FOLDER " + sym_name + ": processed so far zips=" + IntStr(zips));
+			FinalizeSymbol();
+			if (!cur_ticks.IsEmpty())
+				symbols.Add(cur_sym);
+			ReportLn("FOLDER " + sym_name + ": processed so far zips=" + IntStr(zips)
+			         + " pairs_staged=" + IntStr(symbols.GetCount()));
 		}
 		ff.Next();
 	}
 	ReportLn("IMPORT SCAN DONE folders=" + IntStr(folders) + " zips=" + IntStr(zips)
-	         + " pairs_parsed=" + IntStr(all_data.GetCount()));
+	         + " pairs_parsed=" + IntStr(symbols.GetCount()));
 
 	BuildMasterTimeline();
 	ExportToCache();
+
+	// Stage files are intermediates only -- the caches are authoritative now.
+	for (int i = 0; i < symbols.GetCount(); i++) {
+		DeleteFile(TicksPath(symbols[i]));
+		DeleteFile(TimesPath(symbols[i]));
+	}
+	ReportLn("STAGE CLEANED");
 
 	ReportLn("IMPORT FINISHED");
 	if (g_import_report && g_import_report->IsOpen())
 		g_import_report->Close();
 	delete g_import_report;
 	g_import_report = nullptr;
+}
+
+String HistoricalDataImport::TicksPath(const String& sym) const {
+	return GetOverlookFile(sym + ".m1t");
+}
+
+String HistoricalDataImport::TimesPath(const String& sym) const {
+	return GetOverlookFile(sym + ".times");
+}
+
+void HistoricalDataImport::InitTfPeriods() {
+	tf_periods.Clear();
+	System& sys = GetSystem();
+	for (int tfi = 0; tfi < sys.GetPeriodCount(); tfi++) {
+		int mins = sys.GetPeriod(tfi);
+		if (mins <= 1) continue;             // M1 staged as-is, no grid needed
+		if (!PeriodSupported(mins)) {
+			ReportLn("TF[" + IntStr(tfi) + "] " + sys.GetPeriodString(tfi)
+			         + " (" + IntStr(mins) + "m): unsupported bucket size -- skipped");
+			continue;
+		}
+		TfPeriod& slot = tf_periods.Add();
+		slot.tfi = tfi;
+		slot.mins = mins;
+		slot.name = sys.GetPeriodString(tfi);
+	}
+}
+
+void HistoricalDataImport::FinalizeSymbol() {
+	if (cur_ticks.IsEmpty()) {
+		ReportLn("  STAGE SKIP " + cur_sym + " (no ticks parsed)");
+		return;
+	}
+
+	// Sort once here so both export phases see strictly ascending times --
+	// sweep-consume marching and the AggBar fold both profit, and the raw
+	// histdata ordering glitches die at the door instead of mid-export.
+	struct TickByTime {
+		bool operator()(const Tick& a, const Tick& b) const { return a.t < b.t; }
+	};
+	Sort(cur_ticks, TickByTime());
+
+	String tp = TicksPath(cur_sym), gp = TimesPath(cur_sym);
+	DeleteFile(tp);
+	DeleteFile(gp);
+	int n = cur_ticks.GetCount();
+	{
+		FileOut fo(tp);
+		if (!fo.IsOpen()) {
+			ReportLn("  STAGE FAIL " + cur_sym + ": cannot write " + tp);
+			return;
+		}
+		fo.Put(cur_ticks.Begin(), (int)(n * sizeof(Tick)));
+	}
+	{
+		// Companion u64-epoch array: the per-TF grid pass touches ONLY times,
+		// so it never drags 48-byte tick records through the disk bus.
+		FileOut fo(gp);
+		if (!fo.IsOpen()) {
+			ReportLn("  STAGE FAIL " + cur_sym + ": cannot write " + gp);
+			return;
+		}
+		Vector<int64> times;
+		times.SetCount(n);
+		for (int i = 0; i < n; i++)
+			times[i] = cur_ticks[i].t.Get();
+		fo.Put(times.Begin(), (int)(n * sizeof(int64)));
+	}
+
+	// Feed the union minute timeline AND every supported higher-TF grid index
+	// while the symbol is still in RAM -- export then needs zero extra passes
+	// over gigabytes of source data just to learn its grid shape.
+	for (int i = 0; i < n; i++) {
+		Time t = cur_ticks[i].t;
+		master_keys.FindAdd(t);
+		for (int k = 0; k < tf_periods.GetCount(); k++) {
+			Time bs;
+			if (FloorBucket(t, tf_periods[k].mins, bs))
+				tf_periods[k].grid.FindAdd(bs);
+		}
+	}
+	ReportLn("  STAGED " + cur_sym + " ticks=" + IntStr((int)n)
+	         + " bytes=" + IntStr((int)(n * sizeof(Tick)))
+	         + " grids=" + IntStr(tf_periods.GetCount()));
+	// NOTE: no shrink here -- Import() clears cur_ticks for the next folder
+	// and the retained capacity (~largest symbol so far) saves realloc churn;
+	// peak residency is still bounded by ONE symbol's tick stream either way.
+}
+
+bool HistoricalDataImport::LoadTicks(const String& sym, Vector<Tick>& out) {
+	out.Clear();
+	FileIn in(TicksPath(sym));
+	if (!in.IsOpen())
+		return false;
+	int64 n = in.GetSize() / sizeof(Tick);
+	if (n <= 0)
+		return false;
+	out.SetCount(n);
+	in.Get(out.Begin(), (int)(n * sizeof(Tick)));
+	return true;
 }
 
 void HistoricalDataImport::ProcessZip(String path) {
@@ -67,7 +200,7 @@ void HistoricalDataImport::ProcessZip(String path) {
 			String sym_name = GetFileTitle(filename);
 			// sym_name is like DAT_ASCII_AUDCAD_M1_2007 (GDrive-era zips) or
 			// DAT_MT_AUDCAD_M1_2007 (current histdata.com zips)
-			// Extract AUDCAD — the pair sits between the 2nd and 3rd underscores
+			// Extract AUDCAD â€” the pair sits between the 2nd and 3rd underscores
 			// in both naming schemes.
 			int first_underscore = sym_name.Find('_', 0);
 			int second_underscore = sym_name.Find('_', first_underscore + 1);
@@ -78,19 +211,17 @@ void HistoricalDataImport::ProcessZip(String path) {
 				continue;
 			}
 			String sym = sym_name.Mid(second_underscore + 1, third_underscore - second_underscore - 1);
-			
-			SymbolData* sd = nullptr;
-			for (int i = 0; i < all_data.GetCount(); i++) {
-				if (all_data[i].name == sym) {
-					sd = &all_data[i];
-					break;
-				}
-			}
-			if (!sd) {
-				sd = &all_data.Add();
-				sd->name = sym;
-			}
-			int ticks_before = sd->ticks.GetCount();
+
+			// The staging accumulator IS the storage now (streaming design):
+			// ticks land in cur_ticks for the folder currently being scanned.
+			// A CSV whose inner pair name disagrees with its folder would
+			// silently corrupt the stage under the folder's identity -- flag
+			// it loudly instead.
+			if (sym != cur_sym)
+				ReportLn("  PAIR MISMATCH " + filename + ": csv pair '" + sym
+				         + "' vs folder '" + cur_sym + "' -- rows kept under folder name");
+
+			int ticks_before = cur_ticks.GetCount();
 
 			StringStream ss(content);
 			while (!ss.IsEof()) {
@@ -132,7 +263,7 @@ void HistoricalDataImport::ProcessZip(String path) {
 					v = parts.GetCount() > 6 ? ScanInt(parts[6]) : 0;
 				}
 
-				Tick& t = sd->ticks.Add();
+				Tick& t = cur_ticks.Add();
 				t.t = tt;
 				t.o = o;
 				t.h = h;
@@ -141,29 +272,23 @@ void HistoricalDataImport::ProcessZip(String path) {
 				t.v = v;
 			}
 			ReportLn("  CSV " + filename + " -> " + sym + " ticks+="
-			         + IntStr(sd->ticks.GetCount() - ticks_before)
-			         + " total=" + IntStr(sd->ticks.GetCount()));
+			         + IntStr(cur_ticks.GetCount() - ticks_before)
+			         + " total=" + IntStr(cur_ticks.GetCount()));
 		}
 		unzip.Skip();
 	}
 }
 
 void HistoricalDataImport::BuildMasterTimeline() {
-	Index<Time> timeline;
-	for (const auto& sd : all_data) {
-		for (const auto& tick : sd.ticks) {
-			timeline.FindAdd(tick.t);
-		}
-	}
-	
-	Vector<Time> sorted_timeline = timeline.PickKeys();
+	// The union was accumulated during parsing (master_keys); here we merely
+	// materialize the sorted fill grid once for all symbols/timeframes.
+	Vector<Time> sorted_timeline = master_keys.PickKeys();
 	Sort(sorted_timeline);
-	
-	master_timeline.Clear();
-	for (const auto& t : sorted_timeline) {
-		master_timeline.Add(t);
-	}
-	ReportLn("TIMELINE BUILT entries=" + IntStr(master_timeline.GetCount()));
+
+	master_sorted.Clear();
+	for (const auto& t : sorted_timeline)
+		master_sorted.Add(t);
+	ReportLn("TIMELINE BUILT entries=" + IntStr(master_sorted.GetCount()));
 }
 
 namespace {
@@ -210,10 +335,6 @@ struct AggBar : Moveable<AggBar> {
 	double o, h, l, c;
 	int v;
 	AggBar() : o(0), h(0), l(0), c(0), v(0) {}
-};
-
-struct AggBarByTime {
-	bool operator()(const AggBar& a, const AggBar& b) const {return a.t < b.t;}
 };
 
 // Calendar periods this exporter knows how to floor. Sub-day timeframes must
@@ -290,62 +411,203 @@ void FoldBarIntoBar(AggBar& d, const AggBar& s) {
 	d.v += s.v;
 }
 
-Vector<AggBar> AggregateBars(const Vector<HistoricalDataImport::Tick>& ticks, int mins) {
-	Vector<AggBar> runs;
-	Time cur_key;
-	bool bucket_open = false;
-	for (int i = 0; i < ticks.GetCount(); i++) {
-		const HistoricalDataImport::Tick& tk = ticks[i];
-		Time bs;
-		if (!FloorBucket(tk.t, mins, bs)) continue; // pre-validated by PeriodSupported
-		if (bucket_open && bs == cur_key) {
-			FoldTickIntoBar(runs.Top(), tk);
-		}
-		else {
-			runs.Add();
-			AggBar& b = runs.Top();
-			b = AggBar();
-			b.t = bs;
-			b.ot = b.ct = tk.t;
-			b.o = tk.o; b.h = tk.h; b.l = tk.l; b.c = tk.c;
-			b.v = tk.v;
-			cur_key = bs;
-			bucket_open = true;
+// ---------------------------------------------------------------------------
+// Streaming cache writers/readers (memory-streaming export, Seppo directive
+// 2026-12-21: even the import must not balloon RAM).
+//
+// CacheRowWriter appends rows to the six value files of a core cache dir
+// ("0-<buf>-0.bin", byte-identical naming to CoreIO::Put) through small fixed
+// chunks instead of materializing whole Vector<double> buffers: ~0.5 MB per
+// buffer at a time rather than ~75 MB per 9.3M-row buffer. Rows are written
+// strictly in order via Seek+Put, so the on-disk result is exactly what
+// CoreIO::Get would read back (it derives counts from file sizes).
+//
+// TickSeq reads the staged .m1t records sequentially in blocks with one-slot
+// pushback (Peek/Next) -- both the M1 sweep and the higher-TF fold consume
+// ticks strictly forward, so nothing random-access is needed and a symbol's
+// full tick stream never resides in RAM.
+// ---------------------------------------------------------------------------
+
+struct CacheRowWriter {
+	static const int CH = 1 << 16;   // rows per chunk (~0.5 MB per buffer)
+	FileOut f[6];                    // buffer order: open, low, high, vol, time, new
+	double col[6][CH];
+	int fill;
+	long long written;               // rows flushed to disk
+	bool ok;
+
+	// FileStream handles are non-assignable in this fork -- the files must be
+	// opened through the members' own Open() at construction, never assigned.
+	explicit CacheRowWriter(const String& dir) : fill(0), written(0), ok(true) {
+		for (int j = 0; j < 6; j++) {
+			String file = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+			if (!f[j].Open(file))
+				ok = false;
 		}
 	}
 
-	Sort(runs, AggBarByTime());
-
-	Vector<AggBar> out;
-	for (int i = 0; i < runs.GetCount(); i++) {
-		if (out.GetCount() && out.Top().t == runs[i].t)
-			FoldBarIntoBar(out.Top(), runs[i]);
-		else {
-			out.Add();
-			out.Top() = runs[i];
-		}
+	void Add(double o, double l, double h, double v, double t, double is_new) {
+		col[0][fill] = o;
+		col[1][fill] = l;
+		col[2][fill] = h;
+		col[3][fill] = v;
+		col[4][fill] = t;
+		col[5][fill] = is_new;
+		if (++fill == CH)
+			Flush();
 	}
-	return out;
-}
+
+	void Flush() {
+		if (!ok || !fill)
+			return;
+		long long base = written;
+		for (int j = 0; j < 6; j++) {
+			f[j].Seek(base * sizeof(double));
+			f[j].Put(col[j], fill * sizeof(double));
+		}
+		written += fill;
+		fill = 0;
+	}
+
+	long long Rows() const { return written + fill; }
+};
+
+struct TickSeq {
+	typedef HistoricalDataImport::Tick Rec;
+	static const int CH = 1 << 16;   // records per block (~3 MB)
+	FileIn in;
+	Vector<Rec> block;
+	int pos, cnt;
+	bool pending;
+	Rec hold;
+
+	TickSeq() : pos(0), cnt(0), pending(false) { block.SetCount(CH); }
+
+	bool Open(const String& path) {
+		in.Open(path);
+		pos = cnt = 0;
+		pending = false;
+		return in.IsOpen();
+	}
+
+	// Sequential next record; false at end of stream.
+	bool Next(Rec& t) {
+		if (pending) {
+			t = hold;
+			pending = false;
+			return true;
+		}
+		if (pos >= cnt && !Refill())
+			return false;
+		t = block[pos++];
+		return true;
+	}
+
+	// Non-consuming lookahead (one slot of pushback).
+	bool Peek(Rec& t) {
+		if (!pending) {
+			if (pos >= cnt && !Refill())
+				return false;
+			hold = block[pos++];
+			pending = true;
+		}
+		t = hold;
+		return true;
+	}
+
+private:
+	bool Refill() {
+		pos = 0;
+		// Stream::Get(void*, int) returns the ACTUAL byte count (short reads
+		// at EOF included) -- the block cursor advances by whole records only.
+		int got = in.Get(block.Begin(), CH * (int)sizeof(Rec));
+		cnt = got / (int)sizeof(Rec);
+		return cnt > 0;
+	}
+};
 
 } // anonymous namespace
+
+// Apply one completed aggregation bucket against the ascending grid: every
+// slot <= B.t receives the carried bar values (slot == B.t is flagged is_new),
+// stamped into the chunked value files plus the provenance writer. Returns the
+// number of grid slots advanced. Slots below B.t can only exist for grid keys
+// OTHER symbols contributed inside this bucket span -- forward-filling them
+// with B matches the old consume-bars-t<=g semantics exactly.
+static void CloseBarApply(const AggBar& B, const Vector<Time>& grid, int& gi,
+                          double& co, double& cl, double& ch, double& cv,
+                          CacheRowWriter& w, Prov::Writer& pw) {
+	co = B.o; cl = B.l; ch = B.h; cv = B.v;
+	int adv = 0;
+	while (gi < grid.GetCount() && grid[gi] <= B.t) {
+		Time g = grid[gi];
+		bool exact = (g == B.t);
+		w.Add(co, cl, ch, cv,
+		      (double)(g.Get() - Time(1970, 1, 1).Get()), exact ? 1.0 : 0.0);
+		pw.Add(exact ? PROV_AGG_FROM_REAL_M1 : PROV_EMPTY);
+		gi++;
+		adv++;
+	}
+	(void)adv;
+}
 
 void HistoricalDataImport::ExportToCache() {
 	System& sys = GetSystem();
 	int mapped = 0, skipped = 0;
-	ReportLn("EXPORT START pairs=" + IntStr(all_data.GetCount()));
+	ReportLn("EXPORT START pairs=" + IntStr(symbols.GetCount()));
 
 	try {
-	Vector<int> sym_ids(all_data.GetCount());
+	// Fresh-slate purge: CreateCore -> LoadCache would eagerly slurp every
+	// leftover cache dir from earlier runs straight back into RAM (that eager
+	// reload -- not the fills themselves -- is what grew the working set past
+	// 4 GB once the catalog passed a dozen pairs), and stale value files must
+	// never mix with streamed ones. Import owns this cache tree wholesale.
+	String croot = GetOverlookFile("corecache");
+	if (DirectoryExists(croot)) {
+		int purged = 0;
+		FindFile fc(AppendFileName(croot, "*"));
+		while (fc) {
+			bool was_dir = fc.IsFolder();
+			String p = fc.GetPath();
+			fc.Next();
+			if (was_dir)
+				DeleteFolderDeep(p);
+			else
+				DeleteFile(p);
+			purged++;
+		}
+		ReportLn("CORECACHE PURGED entries=" + IntStr(purged));
+	}
+
+	Vector<int> sym_ids(symbols.GetCount());
 	for (int k = 0; k < sym_ids.GetCount(); k++)
 		sym_ids[k] = -1;
 
-	for (int i = 0; i < all_data.GetCount(); i++) {
-		const SymbolData& sd = all_data[i];
-		ReportLn(sd.name + " ticks=" + IntStr(sd.ticks.GetCount()));
-		int sym_id = MapPairToSymbol(sd.name);
+	// Memory-streaming contract (Seppo directive 2026-12-21): per-symbol data
+	// flows through fixed-size chunks -- TickSeq reads staged records ~3 MB at
+	// a time, CacheRowWriter writes each value file in ~0.5 MB chunks. No full
+	// symbol or timeframe payload is ever materialized in RAM, so peak usage
+	// stays flat regardless of catalog size.
+	//
+	// ---- M1 phase: sweep the master timeline against the staged tick stream
+	// (pre-sorted by FinalizeSymbol, so ordering glitches are already dead).
+	for (int i = 0; i < symbols.GetCount(); i++) {
+		const String& name = symbols[i];
+		String tpath = TicksPath(name);
+		int64 total_ticks = 0;
+		{
+			FileIn probe(tpath);
+			if (!probe.IsOpen()) {
+				ReportLn(name + " STAGE MISSING (stage file gone?) -- skipped");
+				skipped++;
+				continue;
+			}
+			total_ticks = probe.GetSize() / (int64)sizeof(Tick);
+		}
+		ReportLn(name + " ticks=" + IntStr((int)total_ticks));
+		int sym_id = MapPairToSymbol(name);
 		if (sym_id == -1) {
-			Cout() << "Import: " << sd.name << " has no counterpart on the server, skipping\n";
+			Cout() << "Import: " << name << " has no counterpart on the server, skipping\n";
 			ReportLn("  SKIPPED: no server counterpart");
 			skipped++;
 			continue;
@@ -353,7 +615,6 @@ void HistoricalDataImport::ExportToCache() {
 		mapped++;
 		sym_ids[i] = sym_id;
 
-		// Create a DataBridge core for this symbol at M1 (tf=0)
 		ReportLn("  calling CreateSingle(sym_id=" + IntStr(sym_id) + ")");
 		Core* db = sys.CreateSingle(0, sym_id, 0);
 		if (!db) {
@@ -361,133 +622,133 @@ void HistoricalDataImport::ExportToCache() {
 			continue;
 		}
 		ReportLn("  core created: sym_id=" + IntStr(sym_id));
-		
-		Output& out = db->GetOutput(0);
-		Buffer& open_buf = out.buffers[0];
-		Buffer& low_buf  = out.buffers[1];
-		Buffer& high_buf = out.buffers[2];
-		Buffer& vol_buf  = out.buffers[3];
-		Buffer& time_buf = out.buffers[4];
-		Buffer& new_buf  = out.buffers[5];
-		
-		open_buf.SetCount(master_timeline.GetCount());
-		low_buf.SetCount(master_timeline.GetCount());
-		high_buf.SetCount(master_timeline.GetCount());
-		vol_buf.SetCount(master_timeline.GetCount());
-		time_buf.SetCount(master_timeline.GetCount());
-		new_buf.SetCount(master_timeline.GetCount());
-		
-		int tick_idx = 0;
-		double last_o = 0, last_l = 0, last_h = 0, last_v = 0;
-		bool first = true;
+
+		String cdir = db->GetCacheDirectory();
+		CacheRowWriter w(cdir);
+		if (!w.ok) {
+			ReportLn("  WARNING " + name + ": value files unwritable in " + cdir
+			         + " -- M1 cache NOT stored");
+			continue;
+		}
+		TickSeq seq;
+		if (!seq.Open(tpath)) {
+			ReportLn("  WARNING " + name + ": cannot open stage " + tpath + " -- skipped");
+			continue;
+		}
 
 		// Provenance sidecar (P2): every row gets its origin code as it is
-		// filled. Exact-match ticks are IMPORT_REAL_M1; everything else in
+		// written. Exact-match ticks are IMPORT_REAL_M1; everything else in
 		// this pass -- the pre-first-tick prefix, minute gaps inside coverage,
 		// and the post-last-tick carry tail -- is EMPTY by definition (no real
 		// data lives in that slot). prov.bin lands next to core.bin so merge
 		// passes never have to guess which rows they may overwrite.
 		Prov::Writer pw;
 
-		for (int j = 0; j < master_timeline.GetCount(); j++) {
-			Time t = master_timeline[j];
+		long long consumed = 0;
+		double last_o = 0, last_l = 0, last_h = 0, last_v = 0;
+		bool first = true;
+		Tick tk;
+		int n_rows = master_sorted.GetCount();
+
+		for (int j = 0; j < n_rows; j++) {
+			Time t = master_sorted[j];
 			bool is_new = false;
 
-			// Sweep-consume instead of strict equality marching: histdata CSVs
-			// occasionally carry a spliced duplicate/out-of-order minute block
-			// (one bad row on 2019-10-27 desynced the old pointer march and
-			// silently dropped ~1.78M ticks, forward-filling 2.3M bars with a
-			// stale clone). Every tick with time <= t updates the carried
-			// values -- an exact match additionally flags the bar as real.
-			// Since the master timeline is the union of all ticks and sorted,
-			// this consumes the full tick stream regardless of local ordering
-			// glitches; duplicates resolve last-one-wins.
-			while (tick_idx < sd.ticks.GetCount() && sd.ticks[tick_idx].t <= t) {
-				const Tick& tick = sd.ticks[tick_idx++];
-				last_o = tick.o;
-				last_l = tick.l;
-				last_h = tick.h;
-				last_v = tick.v;
-				if (tick.t == t)
+			// Sweep-consume: every tick with time <= t updates the carried
+			// values; an exact match additionally flags the bar as real. The
+			// stage file is sorted, so this drains the full stream in order;
+			// duplicate minutes resolve last-one-wins.
+			while (seq.Peek(tk) && tk.t <= t) {
+				seq.Next(tk);
+				consumed++;
+				last_o = tk.o;
+				last_l = tk.l;
+				last_h = tk.h;
+				last_v = tk.v;
+				if (tk.t == t)
 					is_new = true;
 			}
 			if (is_new)
 				first = false;
-			
+
 			if (first) {
-				// Search forward for the first available data
-				if (tick_idx < sd.ticks.GetCount()) {
-					const Tick& tick = sd.ticks[tick_idx];
-					last_o = tick.o;
-					last_l = tick.l;
-					last_h = tick.h;
-					last_v = 0; // volume is 0 until actual data
+				// Prefix fill before the first real tick: clone the upcoming
+				// bar's prices (volume 0), matching the historical fill rule.
+				if (seq.Peek(tk)) {
+					last_o = tk.o;
+					last_l = tk.l;
+					last_h = tk.h;
+					last_v = 0;
 				}
 			}
-			
-			open_buf.Set(j, last_o);
-			low_buf.Set(j, last_l);
-			high_buf.Set(j, last_h);
-			vol_buf.Set(j, last_v);
-			time_buf.Set(j, t.Get() - Time(1970, 1, 1).Get());
-			new_buf.Set(j, is_new ? 1.0 : 0.0);
+
+			w.Add(last_o, last_l, last_h, last_v,
+			      (double)(t.Get() - Time(1970, 1, 1).Get()), is_new ? 1.0 : 0.0);
 			pw.Add(is_new ? PROV_IMPORT_REAL_M1 : PROV_EMPTY);
 
 			if (j % 2000000 == 0)
-				ReportLn("  filling " + sd.name + " row " + IntStr(j) + "/" + IntStr(master_timeline.GetCount()));
+				ReportLn("  filling " + name + " row " + IntStr(j) + "/" + IntStr(n_rows));
 		}
 
 		// Audit: the master timeline is the union of every symbol's ticks, so a
-		// healthy sweep must have consumed the entire tick stream by the final
-		// row. A shortfall means residual ordering damage -- surface it loudly
-		// instead of silently forward-filling a frozen tail again.
-		if (tick_idx != sd.ticks.GetCount())
-			ReportLn("  WARNING " + sd.name + ": tick-march consumed " + IntStr(tick_idx)
-			         + "/" + IntStr(sd.ticks.GetCount()) + " -- source rows out of coverage!");
+		// healthy sweep must have consumed the entire tick stream. A shortfall
+		// means source rows fell outside coverage -- surface it loudly.
+		if (consumed != total_ticks)
+			ReportLn("  WARNING " + name + ": tick-march consumed " + IntStr((int)consumed)
+			         + "/" + IntStr((int)total_ticks) + " -- source rows out of coverage!");
 		else
-			ReportLn("  tick-march OK " + sd.name + ": " + IntStr(tick_idx) + "/" + IntStr(sd.ticks.GetCount()) + " consumed");
+			ReportLn("  tick-march OK " + name + ": " + IntStr((int)consumed) + "/"
+			         + IntStr((int)total_ticks) + " consumed");
 
-		// The fill above re-sized the buffers to the master timeline directly;
-		// keep the stored bar accounting truthful (a stale faster-TF count from
-		// the input-driven Refresh would be serialized into core.bin and later
-		// mislead every GetBars() consumer).
-		db->SetBarAccounting(master_timeline.GetCount());
-		ReportLn("  storing cache " + sd.name + "...");
+		w.Flush();
+		if (w.Rows() != n_rows) {
+			ReportLn("  WARNING " + name + ": value stream wrote " + IntStr((int)w.Rows())
+			         + " != " + IntStr(n_rows) + " rows -- M1 cache NOT stored");
+			continue;
+		}
+
+		// The streams above wrote the value files directly; keep the stored
+		// bar accounting truthful (SetBarAccounting feeds core.bin's counted/
+		// bars header fields, which every GetBars() consumer trusts).
+		db->SetBarAccounting(n_rows);
+		ReportLn("  storing cache " + name + "...");
 		db->StoreCache();
 
-		// Provenance sidecar: writer rows must equal the stored buffer length
-		// (any drift means the fill loop and SetCount disagreed -- refuse to
-		// store a misaligned prov.bin), then round-trip Load it back so a
-		// corrupt write shows up in the report immediately, not in P3.
-		String cdir = db->GetCacheDirectory();
-		if (pw.Rows() != master_timeline.GetCount()) {
-			ReportLn("  PROV WARNING " + sd.name + ": writer rows=" + IntStr(pw.Rows())
-			         + " != timeline rows=" + IntStr(master_timeline.GetCount())
-			         + " -- prov.bin NOT stored");
+		// Provenance sidecar: writer rows must equal the stored row count
+		// (any drift means fill and write disagreed -- refuse to store a
+		// misaligned prov.bin), then round-trip Load it back so a corrupt
+		// write shows up in the report immediately, not in P3.
+		if (pw.Rows() != n_rows) {
+			ReportLn("  PROV WARNING " + name + ": writer rows=" + IntStr(pw.Rows())
+			         + " != timeline rows=" + IntStr(n_rows) + " -- prov.bin NOT stored");
 		}
 		else if (!pw.Save(cdir)) {
-			ReportLn("  PROV WARNING " + sd.name + ": prov.bin save failed in " + cdir);
+			ReportLn("  PROV WARNING " + name + ": prov.bin save failed in " + cdir);
 		}
 		else {
 			Vector<Prov::Run> rt;
 			int rt_rows = 0;
 			String rt_census;
-			ReportLn("  PROV " + sd.name + " tf=M1 rows=" + IntStr(pw.Rows())
+			ReportLn("  PROV " + name + " tf=M1 rows=" + IntStr(pw.Rows())
 			         + " runs=" + IntStr(pw.Runs().GetCount()) + " " + pw.Census()
 			         + (Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == pw.Rows()
 			            ? " | reload OK" : " | RELOAD FAILED"));
 		}
 
-		ReportLn("  CACHE STORED " + sd.name + " sym_id=" + IntStr(sym_id)
-		         + " rows=" + IntStr(master_timeline.GetCount()));
+		ReportLn("  CACHE STORED " + name + " sym_id=" + IntStr(sym_id)
+		         + " rows=" + IntStr(n_rows));
 	}
 
 	// -----------------------------------------------------------------------
-	// Higher timeframes: derive every broker period > M1 from the same ticks.
-	// Each TF gets its own hole-free master grid (union of bucket starts over
-	// all symbols, sorted) so symbols stay index-synced at that timeframe --
-	// the synced-timeline property extended above M1. Fill reuses the
-	// sweep-consume march + completion audit proven by the M1 path.
+	// Higher timeframes: derive every broker period > M1 from the same staged
+	// tick streams. Each TF's hole-free grid (union of bucket starts over all
+	// symbols, accumulated during parsing into tf_periods[k].grid) drives a
+	// streaming two-pointer merge: the tick stream folds into buckets on the
+	// fly (ticks arrive pre-sorted, so bucket spans are contiguous and no
+	// intermediate bar vector is ever needed) and each completed bucket writes
+	// its grid slots straight through CacheRowWriter. The synced-timeline
+	// property is preserved exactly; the old consume-bars-then-fill two-phase
+	// structure collapses into one pass.
 	// -----------------------------------------------------------------------
 	{
 		String period_dump;
@@ -496,32 +757,30 @@ void HistoricalDataImport::ExportToCache() {
 			             + "(" + IntStr(sys.GetPeriod(i)) + "m) ";
 		ReportLn("PERIOD TABLE " + period_dump);
 
-		for (int tfi = 0; tfi < sys.GetPeriodCount(); tfi++) {
-			int mins = sys.GetPeriod(tfi);
-			if (mins <= 1) continue; // M1 exported tick-level above
-			if (!PeriodSupported(mins)) {
-				ReportLn("TF[" + IntStr(tfi) + "] " + sys.GetPeriodString(tfi)
-				         + " (" + IntStr(mins) + "m): unsupported bucket size -- skipped");
-				continue;
-			}
+		for (int k = 0; k < tf_periods.GetCount(); k++) {
+			TfPeriod& tp = tf_periods[k];
+			int tfi = tp.tfi;
+			int mins = tp.mins;
 
-			Index<Time> grid;
-			Vector<Vector<AggBar> > bars_per_sym(all_data.GetCount());
-			for (int i = 0; i < all_data.GetCount(); i++) {
-				if (sym_ids[i] == -1) continue;
-				bars_per_sym[i] = AggregateBars(all_data[i].ticks, mins);
-				for (int b = 0; b < bars_per_sym[i].GetCount(); b++)
-					grid.FindAdd(bars_per_sym[i][b].t);
-			}
-			Vector<Time> grid_sorted = grid.PickKeys();
+			Vector<Time> grid_sorted = tp.grid.PickKeys();
 			Sort(grid_sorted);
-			ReportLn("TF EXPORT [" + IntStr(tfi) + "] " + sys.GetPeriodString(tfi)
-			         + " bucket=" + IntStr(mins) + "m grid=" + IntStr(grid_sorted.GetCount()));
+			int gn = grid_sorted.GetCount();
+			ReportLn("TF EXPORT [" + IntStr(tfi) + "] " + tp.name
+			         + " bucket=" + IntStr(mins) + "m grid=" + IntStr(gn));
 
-			for (int i = 0; i < all_data.GetCount(); i++) {
+			for (int i = 0; i < symbols.GetCount(); i++) {
 				if (sym_ids[i] == -1) continue;
-				const SymbolData& sd = all_data[i];
-				const Vector<AggBar>& bars = bars_per_sym[i];
+				const String& name = symbols[i];
+				String tpath = TicksPath(name);
+				int64 total_ticks = 0;
+				{
+					FileIn probe(tpath);
+					if (!probe.IsOpen()) {
+						ReportLn("  STAGE MISSING " + name + " tf=" + IntStr(tfi) + " -- skipped");
+						continue;
+					}
+					total_ticks = probe.GetSize() / (int64)sizeof(Tick);
+				}
 
 				Core* db = sys.CreateSingle(0, sym_ids[i], tfi);
 				if (!db) {
@@ -530,25 +789,28 @@ void HistoricalDataImport::ExportToCache() {
 					continue;
 				}
 
-				Output& out = db->GetOutput(0);
-				Buffer& open_buf = out.buffers[0];
-				Buffer& low_buf  = out.buffers[1];
-				Buffer& high_buf = out.buffers[2];
-				Buffer& vol_buf  = out.buffers[3];
-				Buffer& time_buf = out.buffers[4];
-				Buffer& new_buf  = out.buffers[5];
+				String cdir = db->GetCacheDirectory();
+				CacheRowWriter w(cdir);
+				if (!w.ok) {
+					ReportLn("  WARNING " + name + " tf=" + IntStr(tfi)
+					         + ": value files unwritable in " + cdir + " -- NOT stored");
+					continue;
+				}
+				TickSeq seq;
+				if (!seq.Open(tpath)) {
+					ReportLn("  WARNING " + name + " tf=" + IntStr(tfi)
+					         + ": cannot open stage -- skipped");
+					continue;
+				}
 
-				int n = grid_sorted.GetCount();
-				open_buf.SetCount(n);
-				low_buf.SetCount(n);
-				high_buf.SetCount(n);
-				vol_buf.SetCount(n);
-				time_buf.SetCount(n);
-				new_buf.SetCount(n);
-
-				int bi = 0;
-				double last_o = 0, last_l = 0, last_h = 0, last_v = 0;
-				bool first = true;
+				// Streaming fold state.
+				AggBar b;
+				bool bar_open = false, seeded = false;
+				Time cur_key;
+				double co = 0, cl = 0, chh = 0, cv = 0;   // carried values
+				int gi = 0;                                // next grid slot
+				long long consumed = 0, bars_total = 0, bars_applied = 0;
+				Tick tk;
 
 				// Provenance (P2): buckets built purely from imported histdata
 				// M1 ticks are AGG_FROM_REAL_M1; grid slots without an exact
@@ -557,75 +819,102 @@ void HistoricalDataImport::ExportToCache() {
 				// merges server .hst / staircase-synth rows into M1, affected
 				// buckets must be reclassified AGG_MIXED from the M1 sidecar.
 				Prov::Writer tpw;
-				for (int j = 0; j < n; j++) {
-					Time g = grid_sorted[j];
-					bool is_new = false;
-					while (bi < bars.GetCount() && bars[bi].t <= g) {
-						const AggBar& bar = bars[bi++];
-						last_o = bar.o;
-						last_l = bar.l;
-						last_h = bar.h;
-						last_v = bar.v;
-						if (bar.t == g)
-							is_new = true;
+
+				while (seq.Next(tk)) {
+					consumed++;
+					Time bs;
+					if (!FloorBucket(tk.t, mins, bs))
+						continue; // pre-validated by PeriodSupported; belt-and-braces
+					if (!seeded) {
+						// Prefix carry: raw first tick, volume 0 -- mirrors the
+						// historical pre-first-bar fill rule.
+						co = tk.o; cl = tk.l; chh = tk.h; cv = 0;
+						seeded = true;
 					}
-					if (is_new)
-						first = false;
-					if (first && bi < bars.GetCount()) {
-						const AggBar& bar = bars[bi];
-						last_o = bar.o;
-						last_l = bar.l;
-						last_h = bar.h;
-						last_v = 0;
+					if (bar_open && bs == cur_key) {
+						FoldTickIntoBar(b, tk);
 					}
-					open_buf.Set(j, last_o);
-					low_buf.Set(j, last_l);
-					high_buf.Set(j, last_h);
-					vol_buf.Set(j, last_v);
-					time_buf.Set(j, g.Get() - Time(1970, 1, 1).Get());
-					new_buf.Set(j, is_new ? 1.0 : 0.0);
-					tpw.Add(is_new ? PROV_AGG_FROM_REAL_M1 : PROV_EMPTY);
+					else {
+						if (bar_open) {
+							int before = gi;
+							CloseBarApply(b, grid_sorted, gi, co, cl, chh, cv, w, tpw);
+							if (gi > before)
+								bars_applied++;
+						}
+						bars_total++;
+						b = AggBar();
+						b.t = bs;
+						b.ot = b.ct = tk.t;
+						b.o = tk.o; b.h = tk.h; b.l = tk.l; b.c = tk.c;
+						b.v = tk.v;
+						cur_key = bs;
+						bar_open = true;
+					}
+				}
+				if (bar_open) {
+					int before = gi;
+					CloseBarApply(b, grid_sorted, gi, co, cl, chh, cv, w, tpw);
+					if (gi > before)
+						bars_applied++;
+					bar_open = false;
 				}
 
-				if (bi != bars.GetCount())
-					ReportLn("  WARNING " + sd.name + " tf=" + IntStr(tfi)
-					         + ": bucket-march consumed " + IntStr(bi)
-					         + "/" + IntStr(bars.GetCount()) + " -- grid beyond data coverage!");
-				else
-					ReportLn("  bucket-march OK " + sd.name + " tf=" + IntStr(tfi) + ": "
-					         + IntStr(bi) + "/" + IntStr(bars.GetCount()) + " consumed");
+				// Tail: grid slots beyond the last bucket keep the final carry,
+				// flagged EMPTY (forward-fill, not real data).
+				for (; gi < gn; gi++) {
+					Time g = grid_sorted[gi];
+					w.Add(co, cl, chh, cv,
+					      (double)(g.Get() - Time(1970, 1, 1).Get()), 0.0);
+					tpw.Add(PROV_EMPTY);
+				}
 
-				// Same truthfulness rule as the M1 phase: buffers were reset to
-				// this TF's grid (n), so the header must not carry the stale
-				// faster-TF count stamped by the pre-fill Refresh stretch.
-				db->SetBarAccounting(n);
+				if (consumed != total_ticks)
+					ReportLn("  WARNING " + name + " tf=" + IntStr(tfi)
+					         + ": tick-march consumed " + IntStr((int)consumed)
+					         + "/" + IntStr((int)total_ticks) + " -- source rows out of coverage!");
+				if (bars_applied != bars_total)
+					ReportLn("  WARNING " + name + " tf=" + IntStr(tfi)
+					         + ": bucket-march applied " + IntStr((int)bars_applied)
+					         + "/" + IntStr((int)bars_total) + " -- grid beyond data coverage!");
+				else
+					ReportLn("  bucket-march OK " + name + " tf=" + IntStr(tfi) + ": "
+					         + IntStr((int)bars_applied) + "/" + IntStr((int)bars_total) + " applied");
+
+				w.Flush();
+				if (w.Rows() != gn) {
+					ReportLn("  WARNING " + name + " tf=" + IntStr(tfi)
+					         + ": value stream wrote " + IntStr((int)w.Rows())
+					         + " != " + IntStr(gn) + " rows -- cache NOT stored");
+					continue;
+				}
+
+				db->SetBarAccounting(gn);
 				db->StoreCache();
 
 				// Same sidecar discipline as M1: row-count guard + reload audit.
-				String cdir = db->GetCacheDirectory();
-				if (tpw.Rows() != n) {
-					ReportLn("  PROV WARNING " + sd.name + " tf=" + IntStr(tfi)
+				if (tpw.Rows() != gn) {
+					ReportLn("  PROV WARNING " + name + " tf=" + IntStr(tfi)
 					         + ": writer rows=" + IntStr(tpw.Rows()) + " != grid rows="
-					         + IntStr(n) + " -- prov.bin NOT stored");
+					         + IntStr(gn) + " -- prov.bin NOT stored");
 				}
 				else if (!tpw.Save(cdir)) {
-					ReportLn("  PROV WARNING " + sd.name + " tf=" + IntStr(tfi)
+					ReportLn("  PROV WARNING " + name + " tf=" + IntStr(tfi)
 					         + ": prov.bin save failed in " + cdir);
 				}
 				else {
 					Vector<Prov::Run> rt;
 					int rt_rows = 0;
 					String rt_census;
-					ReportLn("  PROV " + sd.name + " tf=" + sys.GetPeriodString(tfi)
+					ReportLn("  PROV " + name + " tf=" + tp.name
 					         + " rows=" + IntStr(tpw.Rows()) + " runs=" + IntStr(tpw.Runs().GetCount())
 					         + " " + tpw.Census()
 					         + (Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == tpw.Rows()
 					            ? " | reload OK" : " | RELOAD FAILED"));
 				}
 
-				ReportLn("  TF CACHE STORED " + sd.name + " tf=" + IntStr(tfi)
-				         + " (" + sys.GetPeriodString(tfi) + ") sym_id=" + IntStr(sym_ids[i])
-				         + " rows=" + IntStr(n));
+				ReportLn("  TF CACHE STORED " + name + " tf=" + IntStr(tfi)
+				         + " (" + tp.name + ") sym_id=" + IntStr(sym_ids[i])
+				         + " rows=" + IntStr(gn));
 			}
 		}
 	}
@@ -640,11 +929,11 @@ void HistoricalDataImport::ExportToCache() {
 	Cout() << "Import: cache export done -- mapped=" << mapped << " skipped=" << skipped << "\n";
 	LOG("Import: cache export done mapped=" << mapped << " skipped=" << skipped);
 	ReportLn("SUMMARY mapped=" + IntStr(mapped) + " skipped=" + IntStr(skipped)
-	         + " symbols_in_zip=" + IntStr(all_data.GetCount()));
+	         + " symbols_in_zip=" + IntStr(symbols.GetCount()));
 }
 
 // ---------------------------------------------------------------------------
-// HistDataDownloader — free M1 bar data from histdata.com
+// HistDataDownloader â€” free M1 bar data from histdata.com
 //
 // Replaces the deprecated script/download_data.py + gdown + Google Drive flow
 // (hard rule: no Python in this project anymore). Protocol verified live on
@@ -654,7 +943,7 @@ void HistoricalDataImport::ExportToCache() {
 //          ?/metatrader/1-minute-bar-quotes/<SYM>[/<YEAR>]
 //      The per-year page embeds a hidden <form id="file_down" action="/get.php">
 //      whose fields are: tk (per-page token), date, datemonth, platform=MT,
-//      timeframe=M1, fxpair. The tk is scoped to that exact page — it must be
+//      timeframe=M1, fxpair. The tk is scoped to that exact page â€” it must be
 //      re-fetched for every symbol/year.
 //   2. POST https://www.histdata.com/get.php with those fields urlencoded.
 //      The server REQUIRES Referer = the year page URL and a browser-like
@@ -670,7 +959,7 @@ void HistoricalDataImport::ExportToCache() {
 
 namespace {
 
-// Case conversion goes through WString — U++'s safe Unicode path. Per-byte
+// Case conversion goes through WString â€” U++'s safe Unicode path. Per-byte
 // tolower()/toupper() would corrupt multibyte UTF-8 sequences, so never do
 // that on a String directly. CharSet.h provides the WString-level
 // ToLower/ToUpper; WString::ToString() converts back.
@@ -780,7 +1069,7 @@ Vector<int> HistDataDownloader::ListYears(const String& sym) {
 	for (;;) {
 		pos = html.Find(token, pos);
 		if (pos == -1) break;
-		// The href continues as <pair>/<year>[/<month>]> — take the first
+		// The href continues as <pair>/<year>[/<month>]> â€” take the first
 		// 4-digit run after the pair segment as the year, stopping at tag
 		// boundaries so links without a year are skipped harmlessly.
 		int p = pos + token.GetLength();
@@ -834,7 +1123,7 @@ HistDlResult HistDataDownloader::DownloadYear(const String& sym, int year) {
 			return HIST_DL_UNAVAILABLE; // pointless to retry a page without the form
 		}
 
-		// Step 2: POST the fields back to get.php. Referer is mandatory —
+		// Step 2: POST the fields back to get.php. Referer is mandatory â€”
 		// without it histdata.com returns an empty 200 instead of the zip.
 		HttpRequest h;
 		h.Url(HISTDATA_GETPHP);

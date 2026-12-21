@@ -29,6 +29,30 @@ public:
 	void ExportToCache();
 };
 
+// One parsed MT4 terminal history bar (.hst file). 'v' is whatever tick-volume
+// value the terminal stored (small integers on Weltrade), NOT traded volume.
+struct HstBar : Moveable<HstBar> {
+	int64 t;             // epoch seconds
+	double o, h, l, c, v;
+};
+
+// Version-tolerant reader for MT4 terminal .hst files (observed layout
+// 2026-12-21: version u32 @0 (401), copyright str @4, symbol char[12] @68,
+// timeframe-minutes u32 @80; bar records = u64 time + 4x f64 OHLC + f64 vol,
+// stride 60 with 12 trailing zero bytes, first record at byte 148). Record
+// geometry is DETECTED by scanning, not assumed from the version number, so
+// header drift between terminal builds cannot silently corrupt the parse.
+// Parse returns false with a diagnostic in 'info' when no plausible bar
+// region is found.
+namespace HstFile {
+	bool Parse(const String& path, Vector<HstBar>& out, String& info);
+
+	// Walks <dir> for *.hst files, parses each, and writes one result line per
+	// file plus a summary to report_path ("" = console summary only). Returns
+	// the total number of parsed files.
+	int Inventory(const String& dir, const String& report_path);
+}
+
 // Downloads free M1 bar zips from histdata.com into data/<SYMBOL>/ so that
 // HistoricalDataImport can consume them. Replaces the deprecated Python/gdown
 // (Google Drive mirror) flow. Protocol verified live 2026-12-20:

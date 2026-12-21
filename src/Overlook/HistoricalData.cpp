@@ -863,4 +863,240 @@ void HistDataDownloader::DownloadAll() {
 	    << " unavailable=" << unavailable << " failed=" << failed);
 }
 
+// ---------------------------------------------------------------------------
+// MT4 terminal .hst reader (server-history layer, phase P1).
+//
+// Observed Weltrade layout 2026-12-21 (EURUSD1.hst, hexdump-verified):
+//   u32 version @0 (401) | copyright str @4 | symbol char[12] @68 |
+//   u32 timeframe-minutes @80 | (u64 newest-bar-time @88, unverified meaning) |
+//   bar records: u64 epoch time + f64 O,H,L,C + f64 tick-volume, stride 60
+//   (12 trailing zero bytes; volume observed as 0), ascending -- adjacent M1
+//   records exactly +60s apart. First record at byte 148 in all three tested
+//   TF files (M1/H1/D1). Header drift is tolerated: geometry is DETECTED by
+//   scoring candidates below rather than trusted from the version number.
+// ---------------------------------------------------------------------------
+namespace HstFile {
+
+static int64 HstRdU64(const byte* b) {int64 v; memcpy(&v, b, sizeof(v)); return v;}
+static uint32 HstRdU32(const byte* b) {uint32 v; memcpy(&v, b, sizeof(v)); return v;}
+static double HstRdDbl(const byte* b) {double v; memcpy(&v, b, sizeof(v)); return v;}
+
+static const int64 HST_EARLIEST = 788918400;  // 1995-01-01 -- generous floor
+static const int64 HST_LATEST   = 4102444800; // 2100-01-01 -- generous ceiling
+
+// One record plausible? Epoch-range time plus sane positive OHLC with a
+// bounded intrabar range. The previous chain test was self-defeating: it
+// computed hi = max(h, max(o,c)) and then rejected hi-oc_hi > eps, which
+// rejects every bar whose high sits ABOVE open/close (any up-wick!) -- only
+// perfectly flat bars passed. Real data is ordered by construction (the
+// terminal never writes l > o/c > h), so garbage surfaces as absurd ranges
+// (reinterpreted-float noise gives orders-of-magnitude swings), not ordering.
+static bool HstRecordPlausible(const byte* r, int time_w) {
+	int64 t = time_w == 8 ? HstRdU64(r) : (int64)HstRdU32(r);
+	if (t < HST_EARLIEST || t > HST_LATEST)
+		return false;
+	double o = HstRdDbl(r + time_w), h = HstRdDbl(r + time_w + 8),
+	       l = HstRdDbl(r + time_w + 16), c = HstRdDbl(r + time_w + 24);
+	if (!(o > 0 && h > 0 && l > 0 && c > 0)) // the !(...) also filters NaN
+		return false;
+	// NOTE: this U++ fork's Max/Min lack the needed overloads -- plain compares.
+	double hi    = h > o ? (h > c ? h : c) : (o > c ? o : c);
+	double lo    = l < o ? (l < c ? l : c) : (o < c ? o : c);
+	if (!(lo > 0 && hi >= lo))
+		return false;
+	// Intrabar range <= 50% of the mid-price: FX majors stay far below this,
+	// index/crypto daily bars occasionally near it; float-garbage hits it.
+	double mid   = (hi + lo) * 0.5;
+	if ((hi - lo) > 0.5 * mid)
+		return false;
+	return true;
+}
+
+// Score a candidate layout: decode up to 8 consecutive records, requiring
+// plausible OHLC and strictly ascending times with gaps <= 40 days (loose on
+// purpose: W1/MN1 files carry week/month holiday gaps).
+static int HstScoreLayout(const byte* buf, int size, int time_w, int stride, int start) {
+	const int probe = 8;
+	int64 prev = 0;
+	int ok = 0;
+	for (int i = 0; i < probe; i++) {
+		int p = start + i * stride;
+		if (p + time_w + 32 > size)
+			break;
+		if (!HstRecordPlausible(buf + p, time_w))
+			break;
+		int64 t = time_w == 8 ? HstRdU64(buf + p) : (int64)HstRdU32(buf + p);
+		if (i > 0) {
+			int64 dt = t - prev;
+			if (dt <= 0 || dt > 40LL * 86400)
+				break;
+		}
+		prev = t;
+		ok++;
+	}
+	return ok;
+}
+
+static String HstFmtT(int64 epoch) {
+	Time tt = Time(1970, 1, 1) + (int)epoch;
+	return Format("%04d-%02d-%02dT%02d:%02dZ", tt.year, tt.month, tt.day, tt.hour, tt.minute);
+}
+
+bool Parse(const String& path, Vector<HstBar>& out, String& info) {
+	out.Clear();
+	info.Clear();
+
+	int size = 0;
+	{
+		FileIn probe(path);
+		if (!probe.IsOpen()) {
+			info = "cannot open";
+			return false;
+		}
+		size = probe.GetSize();
+	}
+	if (size < 4096) {
+		info = Format("too small (%d bytes)", size);
+		return false;
+	}
+
+	byte* buf = (byte*)MemoryAlloc(size);
+	if (!buf) {
+		info = "out of memory";
+		return false;
+	}
+	{
+		FileIn in(path);
+		in.Get(buf, size);
+	}
+
+	// Header facts (informational only -- record geometry is detected below).
+	uint32 version = HstRdU32(buf);
+	String sym;
+	for (int i = 68; i < 80 && buf[i]; i++)
+		sym += (char)buf[i];
+	int tf_min = (int)HstRdU32(buf + 80);
+	int64 hdr_last = HstRdU64(buf + 88);
+
+	// Weltrade v401 ground truth (hexdump 2026-12-21): records begin at byte
+	// 148, stride 60 = u64 time + 4x f64 OHLC + f64 tick-volume(0 here) +
+	// 12 zero bytes. The first candidate sets ({48,44,44,48,56}) missed the
+	// real stride entirely and every one of the 708 files scored 0. Strides
+	// are now generated around both time widths over the plausible 40..60
+	// span; scoring needs 6 consecutive plausible ascending records, so a
+	// wrong stride cannot survive by accident.
+	static const int CAND_W[9] = {8, 8, 8, 8, 8, 4, 4, 4, 4};
+	static const int CAND_S[9] = {60, 56, 52, 48, 44, 56, 52, 48, 44};
+	int best_w = 0, best_s = 0, best_start = 0, best_score = 0;
+	int tail = size - 3 * 48;
+	int lim = tail < 512 ? tail : 512;
+	for (int c = 0; c < 9; c++) {
+		for (int p = 64; p <= lim; p += 4) {
+			int sc = HstScoreLayout(buf, size, CAND_W[c], CAND_S[c], p);
+			if (sc > best_score) {
+				best_score = sc;
+				best_w = CAND_W[c];
+				best_s = CAND_S[c];
+				best_start = p;
+			}
+		}
+	}
+	if (best_score < 6) {
+		info = Format("no bar region detected (version=%d best_score=%d)", (int)version, best_score);
+		MemoryFree(buf);
+		return false;
+	}
+
+	int count = (size - best_start) / best_s;
+	int bad = 0, dup = 0, nonmono = 0;
+	int64 first_t = 0, last_t = 0, prev_t = 0;
+	bool have_first = false;
+	for (int i = 0; i < count; i++) {
+		const byte* r = buf + best_start + i * best_s;
+		if ((int64)(r - buf) + best_w + 32 > size) {
+			bad++;
+			continue;
+		}
+		if (!HstRecordPlausible(r, best_w)) {
+			bad++;
+			continue;
+		}
+		HstBar b;
+		b.t = best_w == 8 ? HstRdU64(r) : (int64)HstRdU32(r);
+		b.o = HstRdDbl(r + best_w);
+		b.h = HstRdDbl(r + best_w + 8);
+		b.l = HstRdDbl(r + best_w + 16);
+		b.c = HstRdDbl(r + best_w + 24);
+		b.v = HstRdDbl(r + best_w + 32); // may include padding on odd layouts
+		if (have_first && b.t == prev_t) {
+			dup++; // last-one-wins, mirroring the import tick-march semantics
+			out.Top() = b;
+			prev_t = b.t;
+			last_t = b.t;
+			continue;
+		}
+		if (have_first && b.t < prev_t)
+			nonmono++;
+		out.Add();
+		out.Top() = b;
+		if (!have_first) {
+			have_first = true;
+			first_t = b.t;
+		}
+		prev_t = b.t;
+		last_t = b.t;
+	}
+	MemoryFree(buf);
+
+	info = Format("version=%d sym=", (int)version);
+	info += sym;
+	info += Format(" tf=%d bars=%d bad=%d dup=%d nonmono=%d layout=(tw%d,s%d)@%d ",
+	               tf_min, out.GetCount(), bad, dup, nonmono, best_w, best_s, best_start);
+	info += "first=";
+	info += have_first ? HstFmtT(first_t) : String("-");
+	info += " last=";
+	info += last_t ? HstFmtT(last_t) : String("-");
+	info += " hdr_last=";
+	info += hdr_last > 0 ? HstFmtT(hdr_last) : String("-");
+	return out.GetCount() > 0;
+}
+
+int Inventory(const String& dir, const String& report_path) {
+	FileOut rep(report_path);
+	bool have_rep = !report_path.IsEmpty() && rep.IsOpen();
+
+	Cout() << "HST inventory of " << dir << "\n";
+	FindFile ff(AppendFileName(dir, "*.hst"));
+	int files = 0, parsed = 0;
+	int64 total_bars = 0;
+	while (ff) {
+		String name = ff.GetName();
+		Vector<HstBar> bars;
+		String info;
+		bool ok = Parse(ff.GetPath(), bars, info);
+		String line = name + " | " + (ok ? info : ("SKIP: " + info));
+		if (have_rep)
+			rep << line << "\n";
+		Cout() << line << "\n";
+		files++;
+		if (ok) {
+			parsed++;
+			total_bars += bars.GetCount();
+		}
+		ff.Next();
+	}
+	int shown_bars = total_bars > 2000000000 ? 2000000000 : (int)total_bars;
+	String summary = Format("SUMMARY files=%d parsed=%d total_bars=%d", files, parsed, shown_bars);
+	if (have_rep)
+		rep << summary << "\n";
+	Cout() << summary << "\n";
+	if (have_rep) {
+		rep.Flush();
+		rep.Close();
+	}
+	return parsed;
+}
+
+} // namespace HstFile
+
 }

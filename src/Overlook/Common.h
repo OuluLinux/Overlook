@@ -582,6 +582,7 @@ public:
 	mutable String cache_file;    // absolute <output>-<buffer>-<subcore>.bin path; empty => not cache-backed
 	mutable int cached_rows = -1; // row count from cache metadata (the truth while unloaded)
 	mutable bool loaded = true;   // false => value storage released; EnsureLoaded() re-reads cache_file
+	mutable int evicted_at = 0;   // epoch secs of the last eviction -- anti-thrash cooldown input
 
 	void EnsureLoaded() const;    // implemented in CacheBudget.cpp (lazy reload from cache_file)
 	void ReleaseForEviction();    // free value storage, keep metadata (CacheBudget sweep)
@@ -592,7 +593,11 @@ public:
 	Buffer() : clr(Black()), style(0), line_width(1), chr('^'), begin(0), shift(0), line_style(0), visible(true), earliest_write(INT_MAX) {}
 	void Serialize(Stream& s) {EnsureLoaded(); s % value % label % clr % style % line_style % line_width % chr % begin % shift % visible;}
 	void SetCount(int i) {EnsureLoaded(); value.SetCount(i, 0.0);}
-	void Add(double d) {EnsureLoaded(); value.Add(d);}
+	// Add marks the new tail dirty like Set/Inc do: without this, appended-but-
+	// not-yet-stored rows look "clean" (earliest_write == INT_MAX) and an
+	// eviction sweep could drop them silently (data-loss bug found 2026-12-21
+	// during the GUI eviction test).
+	void Add(double d) {EnsureLoaded(); int i = (int)value.GetCount(); value.Add(d); if (i < earliest_write) earliest_write = i;}
 	void Reserve(int n) {EnsureLoaded(); value.Reserve(n);}
 
 	int GetResetEarliestWrite() {int i = earliest_write; earliest_write = INT_MAX; return i;}

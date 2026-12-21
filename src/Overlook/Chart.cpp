@@ -18,6 +18,9 @@ Chart::Chart() {
 Chart::~Chart() {
 	refresh_lock.Enter();
 	refresh_lock.Leave();
+	// TEMP(budget-trace): destruction is one of only two release sources --
+	// pin it to the audit trail while the acquisition gap is under diagnosis.
+	ReleaseLog("TRC(chart) dtor sym=" + IntStr(symbol) + " tf=" + IntStr(tf) + " held=" + IntStr(held_cores.GetCount()) + " queue=" + IntStr(work_queue.GetCount()));
 	// Runtime memory streaming: hand the chart's core references back so the
 	// budget manager can treat the chain as idle (eviction candidate under cap).
 	ReleaseHeldCores();
@@ -40,9 +43,13 @@ void Chart::StartRefreshCore() {
 
 void Chart::RefreshCore() {
 	System& sys = GetSystem();
-	
+
+	// TEMP(budget-trace): full lifecycle visibility while the acquire/release
+	// coverage gap is diagnosed (LOG is release-gated; ReleaseLog is not).
+	ReleaseLog("TRC(chart) RefreshCore enter sym=" + IntStr(symbol) + " tf=" + IntStr(tf) + " factory=" + IntStr(decl.factory));
+
 	refresh_lock.Enter();
-	
+
 	try {
 		
 		
@@ -60,24 +67,34 @@ void Chart::RefreshCore() {
 			Swap(work_queue, this->work_queue);
 		}
 
-		// Runtime memory streaming: claim CacheBudget refs on the whole chain
-		// BEFORE processing/rendering, so a concurrent budget sweep can never
-		// evict what this chart is about to show. Acquire-new happens before
-		// release-old so a shared chain (same sym/tf/factory rebuilt for another
-		// window) never dips to zero refs in between. Empty queues leave the
-		// previous holdings intact -- the chart still displays the old chain.
-		if (!work_queue.IsEmpty() && work_queue.Top()->core) {
+		// Runtime memory streaming: CoreItem.core is created LAZILY by
+		// System::Process (CreateCore), so at queue time every item still has a
+		// NULL core -- acquiring here would find nothing to register (the exact
+		// coverage gap observed live 2026-12-21: sym=46 painted with zero budget
+		// refs while its 285 MB chain stayed untracked and never evictable).
+		// Untracked cores cannot be evicted anyway (whitelist model), so there
+		// is no mid-load eviction risk in processing first and claiming after.
+		RefreshCoreData(true);
+
+		// Claim CacheBudget refs on the whole chain now that the cores exist,
+		// so concurrent budget sweeps can never evict what this chart displays.
+		// Acquire-new happens before release-old so a shared chain (same
+		// sym/tf/factory rebuilt for another window) never dips to zero refs in
+		// between. Empty queues leave the previous holdings intact -- the chart
+		// still displays the old chain.
+		if (!work_queue.IsEmpty()) {
 			CacheBudget& budget = CacheBudget::Get();
 			for(int q = 0; q < work_queue.GetCount(); q++)
 				if (work_queue[q]->core)
 					budget.Acquire(work_queue[q]->core.Get()); // One<Core>::Get -- raw, non-owning view
+			ReleaseLog("TRC(chart) acquired sym=" + IntStr(symbol) + " tf=" + IntStr(tf) + " queue=" + IntStr(work_queue.GetCount()) + " held_before=" + IntStr(held_cores.GetCount()));
 			ReleaseHeldCores();
 			held_cores.SetCount(work_queue.GetCount());
 			for(int q = 0; q < work_queue.GetCount(); q++)
 				held_cores[q] = work_queue[q]->core ? work_queue[q]->core.Get() : NULL;
 		}
-
-		RefreshCoreData(true);
+		else
+			ReleaseLog("TRC(chart) SKIP-acquire (empty queue) sym=" + IntStr(symbol) + " tf=" + IntStr(tf));
 
 		// TEMP(graph-empty): trace what the queue produced for this chart
 		if (work_queue.IsEmpty() || !work_queue.Top()->core) {
@@ -101,9 +118,15 @@ void Chart::RefreshCore() {
 		PostCallback(THISBACK(Data));
 	}
 	catch (ConfExc e) {
-		
+		// TEMP(budget-trace): this catch was a silent black hole -- a chart that
+		// fails here never acquires refs yet stays on screen via old callbacks.
+		ReleaseLog("TRC(chart) ConfExc swallowed sym=" + IntStr(symbol) + " tf=" + IntStr(tf) + " msg=" + String(e));
 	}
-	
+	catch (...) {
+		ReleaseLog("TRC(chart) unknown exception in RefreshCore sym=" + IntStr(symbol) + " tf=" + IntStr(tf));
+		throw;
+	}
+
 	refresh_lock.Leave();
 }
 

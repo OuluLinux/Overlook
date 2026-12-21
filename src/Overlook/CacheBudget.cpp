@@ -1,4 +1,12 @@
 #include "Overlook.h"
+#include <time.h>
+
+// Wall-clock seconds for eviction cooldown stamps. This U++ fork has no
+// Time::Now(); plain C time() is portable and resolution-insensitive here
+// (the only consumer compares against a 60-second window).
+static int WallClockSecs() {
+	return (int)::time(NULL);
+}
 
 // Runtime memory streaming (2026-12-21).
 //
@@ -25,56 +33,110 @@ namespace Overlook {
 // Buffer lazy residency
 // ---------------------------------------------------------------------------
 
-void Buffer::EnsureLoaded() const {
-	if (loaded)
-		return;
+// Residency transitions are serialized through one process-wide spinlock.
+// Without it, two chart-refresh threads materializing (or growing) a SHARED
+// buffer race inside Vector: SetCount reallocs while another thread iterates
+// a raw Begin() pointer -> dangling -> access violation. Seen live 2026-12-21
+// (exit 0xC0000005 minutes into a multi-chart GUI session). Cold loads are
+// rare events, so a global lock costs nothing on the hot path: the unlocked
+// `loaded` fast check short-circuits every warm access.
+static Upp::SpinLock& GetResidencyLock() {
+	static Upp::SpinLock lock;
+	return lock;
+}
 
-	if (cache_file.IsEmpty()) {
+// Full materialization body; caller holds the residency lock. `loaded = true`
+// is the LAST write so other threads never observe a half-filled Vector.
+// Returns the newly materialized byte count (0 for non-cache-backed/empty);
+// sets `miss` when the backing file vanished. CacheBudget accounting is done
+// by the CALLER AFTER releasing the residency lock -- taking the budget mutex
+// here while Enforce holds it across ReleaseForEviction would invert the lock
+// order and deadlock (budget->residency vs residency->budget).
+static int64 ReloadBufferLocked(const Buffer& buf, bool& miss) {
+	miss = false;
+	if (buf.cache_file.IsEmpty()) {
 		// Not cache-backed (runtime-computed output that never reached a
 		// StoreCache, or geometry-sized scratch storage). Nothing to reload
 		// from; mark loaded so hot paths don't re-enter this branch forever.
-		loaded = true;
-		cached_rows = (int)value.GetCount();
-		return;
+		buf.loaded = true;
+		buf.cached_rows = (int)buf.value.GetCount();
+		return 0;
 	}
 
-	FileIn in(cache_file);
+	FileIn in(buf.cache_file);
 	if (!in.IsOpen()) {
 		// The file vanished between eviction and access. Treat as empty --
 		// identical to pre-streaming behavior for missing .bin files -- and
 		// log the anomaly once (Seppo audit style) rather than retry-storming.
-		CacheBudget::Get().NoteMiss();
-		ReleaseLog(Format("MEMDBG load-miss file=%s expected_rows=%d -> treating as empty", cache_file, cached_rows));
-		loaded = true;
-		cached_rows = (int)value.GetCount();
-		return;
+		miss = true;
+		ReleaseLog(Format("MEMDBG load-miss file=%s expected_rows=%d -> treating as empty", buf.cache_file, buf.cached_rows));
+		buf.loaded = true;
+		buf.cached_rows = (int)buf.value.GetCount();
+		return 0;
 	}
 
 	int count = (int)(in.GetSize() / sizeof(double));
-	value.SetCount(count);
+	buf.value.SetCount(count);
 	if (count > 0)
-		in.Get(value.Begin(), (int)((int64)count * sizeof(double)));
+		in.Get(buf.value.Begin(), (int)((int64)count * sizeof(double)));
 
 	// Append-only growth case: the file outgrew the metadata stamped at eviction
 	// (rows added after the last sweep). Resync and log the drift; shrinkage or
 	// replacement is an anomaly worth an explicit line too.
-	if (count != cached_rows)
-		ReleaseLog(Format("MEMDBG reload-resync file=%s stored_rows=%d actual_rows=%d", cache_file, cached_rows, count));
+	if (count != buf.cached_rows)
+		ReleaseLog(Format("MEMDBG reload-resync file=%s stored_rows=%d actual_rows=%d", buf.cache_file, buf.cached_rows, count));
 
-	cached_rows = count;
-	loaded = true;
-	CacheBudget::Get().NoteReload((int64)count * sizeof(double));
-	ReleaseLog(Format("MEMDBG reload file=%s rows=%d", cache_file, count));
+	buf.cached_rows = count;
+	buf.loaded = true; // published last -- see note above
+	ReleaseLog(Format("MEMDBG reload file=%s rows=%d", buf.cache_file, count));
+	return (int64)count * sizeof(double);
+}
+
+void Buffer::EnsureLoaded() const {
+	if (loaded)
+		return; // warm fast path: lock-free
+
+	Upp::SpinLock& lock = GetResidencyLock();
+	lock.Enter();
+	bool miss = false;
+	int64 bytes = 0;
+	try {
+		if (!loaded)
+			bytes = ReloadBufferLocked(*this, miss);
+	}
+	catch (...) {
+		lock.Leave();
+		throw;
+	}
+	lock.Leave();
+	if (miss)
+		CacheBudget::Get().NoteMiss();
+	else if (bytes > 0)
+		CacheBudget::Get().NoteReload(bytes);
 }
 
 void Buffer::ReleaseForEviction() {
 	if (!loaded || cache_file.IsEmpty())
 		return;
-	// Vcont Clear frees the storage block (not just logical truncation), so this
-	// genuinely returns RAM to the OS. Metadata (cached_rows/cache_file) stays
-	// behind so GetCount() keeps reporting truth without materializing.
-	value.Clear();
-	loaded = false;
+	Upp::SpinLock& lock = GetResidencyLock();
+	lock.Enter();
+	try {
+		// Anti-thrash stamp: CoreEvictable refuses cores touched by an eviction
+		// within the cooldown window, so a released-but-still-read chain degrades
+		// to ~one evict/reload cycle per minute instead of one per sweep second
+		// (observed live 2026-12-21 while an acquisition coverage gap was open).
+		evicted_at = WallClockSecs();
+		// Vcont Clear frees the storage block (not just logical truncation), so
+		// this genuinely returns RAM to the OS. Metadata (cached_rows/cache_file)
+		// stays behind so GetCount() keeps reporting truth without materializing.
+		value.Clear();
+		loaded = false;
+	}
+	catch (...) {
+		lock.Leave();
+		throw;
+	}
+	lock.Leave();
 }
 
 // ---------------------------------------------------------------------------
@@ -164,10 +226,17 @@ int64 CacheBudget::CoreResidentBytes(Core& core) {
 // silently drop unpersisted data. Loaded-but-not-cache-backed buffers follow
 // the same rule: releasing them has no reload path, so treat as untouchable.
 bool CacheBudget::CoreEvictable(Core& core) {
+	const int COOLDOWN_SECS = 60;
+	int now = WallClockSecs();
 	Vector<Buffer*> bufs;
 	CollectBuffers(core, bufs);
 	for(int i = 0; i < bufs.GetCount(); i++) {
 		Buffer& b = *bufs[i];
+		// Cooldown gate FIRST, regardless of residency state: a buffer evicted
+		// moments ago whose consumer immediately reloads must not be re-evicted
+		// on the next sweep (thrash firewall -- see ReleaseForEviction stamp).
+		if (b.evicted_at != 0 && now - b.evicted_at < COOLDOWN_SECS)
+			return false;
 		if (!b.IsLoaded())
 			continue;
 		if (b.HasUnsavedWrites())
@@ -179,6 +248,12 @@ bool CacheBudget::CoreEvictable(Core& core) {
 }
 
 void CacheBudget::Enforce() {
+	// TEMP(stream-debug): heartbeat proving the enforcement tick is alive and
+	// exposing the gate values -- remove once the GUI eviction test concludes.
+	static int dbg_calls = 0;
+	if (++dbg_calls <= 3 || dbg_calls % 50 == 0)
+		ReleaseLog("MEMDBG TICK calls=" + IntStr(dbg_calls) + " enabled=" + IntStr(enabled ? 1 : 0) + " mb=" + IntStr(Config::mem_budget_mb) + " resident=" + IntStr64(resident_bytes) + " entries=" + IntStr(entries.GetCount()));
+
 	if (!enabled)
 		return;
 	int mb = Config::mem_budget_mb;
@@ -202,6 +277,12 @@ void CacheBudget::Enforce() {
 			for(int b = a + 1; b < victims.GetCount(); b++)
 				if (entries[victims[b]].last_seq < entries[victims[a]].last_seq)
 					Swap(victims[a], victims[b]);
+
+		// Over-cap but zero released-idle candidates: every tracked core is
+		// actively held (refs > 0), so the whitelist design forbids reclaiming
+		// anything. Make that state explicit instead of silent (TEMP debug).
+		if (victims.IsEmpty() && sweeps % 50 == 0)
+			ReleaseLog("MEMDBG overcap-no-candidate resident=" + IntStr64(resident_bytes) + " budget_mb=" + IntStr(mb) + " entries=" + IntStr(entries.GetCount()));
 
 		for(int k = 0; k < victims.GetCount() && resident_bytes > budget; k++) {
 			Core& core = *entries[victims[k]].core;

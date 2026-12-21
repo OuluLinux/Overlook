@@ -477,22 +477,29 @@ void System::ProcessJobs() {
 
 void System::ProcessJobs() {
 	jobs_stopped = false;
-	
+
+	// TEMP(budget-trace): why did the sweep thread only fire a handful of times?
+	// Log entry, periodic iteration state, and the exact exit condition.
+	int dbg_iter = 0;
+	ReleaseLog("TRC(jobs) ProcessJobs enter jobs=" + IntStr(job_threads.GetCount()));
+
 	while (jobs_running && !Thread::IsShutdownThreads()) {
-		
+		if (++dbg_iter % 50 == 0)
+			ReleaseLog("TRC(jobs) iter=" + IntStr(dbg_iter) + " job_threads=" + IntStr(job_threads.GetCount()));
+
 		LOCK(job_lock) {
 			int running = 0;
 			int max_running = GetUsedCpuCores();
 			for (auto& job : job_threads)
 				if (!job.IsStopped())
 					running++;
-			
+
 			for(int i = 0; i < job_threads.GetCount() && running < max_running; i++) {
 				if (job_thread_iter >= job_threads.GetCount())
 					job_thread_iter = 0;
-				
+
 				JobThread& job = job_threads[job_thread_iter++];
-				
+
 				if (job.IsStopped()) {
 					job.Start();
 					if (!job.IsStopped())
@@ -500,11 +507,21 @@ void System::ProcessJobs() {
 				}
 			}
 		}
-		
+
+		// Runtime memory streaming: sweep once per scheduler cycle (~1s),
+		// between job dispatch rounds -- never mid-pass. NOTE: this app builds
+		// WITHOUT flagGUITASK, so THIS loop (not the GUI-timer variant above)
+		// is the live enforcement point; the heartbeat in CacheBudget::Enforce
+		// proved the GUI branch never ran on 2026-12-21. Busy/dirty/owned-core
+		// guards inside Enforce() keep sweeps off anything actively used.
+		CacheBudget::Get().Enforce();
+
 		for(int i = 0; i < 10 && jobs_running; i++)
 			Sleep(100);
 	}
-	
+
+	ReleaseLog("TRC(jobs) ProcessJobs exit iter=" + IntStr(dbg_iter) + " jobs_running=" + IntStr(jobs_running ? 1 : 0) + " shutdown=" + IntStr(Thread::IsShutdownThreads() ? 1 : 0));
+
 	LOCK(job_lock) {
 		for (auto& job : job_threads)	job.PutStop(); // Don't wait
 		for (auto& job : job_threads)	job.Stop();

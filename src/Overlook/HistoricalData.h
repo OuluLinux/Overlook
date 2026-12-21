@@ -37,12 +37,18 @@ public:
 //        REQUIRES Referer = the year page URL and a browser User-Agent; without
 //        Referer the server answers 200 with an empty body. No cookies needed.
 //        Response: application/octet-stream zip HISTDATA_COM_MT_<SYM>_M1<YEAR>.zip
+// Outcome categories for one DownloadYear call. HIST_DL_UNAVAILABLE means the
+// server does not offer that year at all (the year page carries no download
+// form) -- a fact about histdata.com, not a download failure; it is counted
+// separately so genuine failures stay visible in the sweep summary.
+enum HistDlResult { HIST_DL_SAVED, HIST_DL_SKIPPED, HIST_DL_UNAVAILABLE, HIST_DL_FAILED };
+
 class HistDataDownloader {
 	String filter_symbols; // comma-separated subset; empty = System::allowed_symbols
 
 public:
 	void DownloadAll();
-	bool DownloadYear(const String& sym, int year);
+	HistDlResult DownloadYear(const String& sym, int year);
 	Vector<int> ListYears(const String& sym);
 
 	void SetFilter(const String& csv) {filter_symbols = csv;}

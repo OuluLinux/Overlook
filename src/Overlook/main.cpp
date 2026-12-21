@@ -169,6 +169,11 @@ GUI_APP_MAIN {
 			}
 			HistoricalDataImport hdi;
 			hdi.Import();
+			// CLI modes must shut subsystems down explicitly: returning from
+			// GUI_APP_MAIN without Deinit leaves System's job threads running
+			// and the process hangs in at-exit thread joins.
+			GetSystem().Deinit();
+			Thread::ShutdownThreads();
 			return;
 		}
 
@@ -177,6 +182,8 @@ GUI_APP_MAIN {
 			HistDataDownloader dl;
 			dl.SetFilter(dl_symbols);
 			dl.DownloadAll();
+			GetSystem().Deinit();
+			Thread::ShutdownThreads();
 			return;
 		}
 		

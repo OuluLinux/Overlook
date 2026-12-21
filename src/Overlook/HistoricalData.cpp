@@ -362,11 +362,11 @@ Vector<int> HistDataDownloader::ListYears(const String& sym) {
 	return years;
 }
 
-bool HistDataDownloader::DownloadYear(const String& sym, int year) {
+HistDlResult HistDataDownloader::DownloadYear(const String& sym, int year) {
 	String path = ZipPathFor(sym, year);
 	if (FileExists(path)) {
 		LOG("HistData: " << sym << " " << year << " already present, skipping");
-		return true;
+		return HIST_DL_SKIPPED;
 	}
 
 	String page_url = String(HISTDATA_BASE) + sym + "/" + IntStr(year);
@@ -383,7 +383,7 @@ bool HistDataDownloader::DownloadYear(const String& sym, int year) {
 		VectorMap<String, String> fields;
 		if (!ExtractFormFields(html, "file_down", fields) || fields.Find("tk") == -1) {
 			LOG("HistData: no download form on " << page_url << " -- year unavailable?");
-			return false; // pointless to retry a page without the form
+			return HIST_DL_UNAVAILABLE; // pointless to retry a page without the form
 		}
 
 		// Step 2: POST the fields back to get.php. Referer is mandatory —
@@ -401,12 +401,18 @@ bool HistDataDownloader::DownloadYear(const String& sym, int year) {
 		h.RequestTimeout(180000);
 
 		String content = h.Execute();
-		if (h.IsSuccess() && content.GetCount() > 10240) {
+		// Accept criterion: the PK zip magic. An empty/HTML 200 (e.g. missing
+		// Referer) fails it, while genuinely sparse years pass -- histdata.com
+		// ships real-but-tiny zips for some pair-years (USDCAD 2000 is 628
+		// bytes), so a payload-size floor would wrongly reject those.
+		bool is_zip = content.GetCount() > 4
+				   && content[0] == 'P' && content[1] == 'K';
+		if (h.IsSuccess() && is_zip) {
 			FileOut fo(path);
 			fo << content; // length-based put: binary-safe, NULs included
 			fo.Close();
 			Cout() << "HistData: " << sym << " " << year << " -> saved " << content.GetCount() << " bytes\n";
-			return true;
+			return HIST_DL_SAVED;
 		}
 		LOG("HistData: " << sym << " " << year << " attempt " << (attempt + 1)
 		    << " rejected (status=" << h.GetStatusCode() << " bytes=" << content.GetCount()
@@ -414,7 +420,7 @@ bool HistDataDownloader::DownloadYear(const String& sym, int year) {
 	}
 
 	Cout() << "HistData: " << sym << " " << year << " FAILED after retries\n";
-	return false;
+	return HIST_DL_FAILED;
 }
 
 void HistDataDownloader::DownloadAll() {
@@ -435,7 +441,7 @@ void HistDataDownloader::DownloadAll() {
 	}
 
 	Cout() << "HistData: sweeping " << syms.GetCount() << " symbol(s)\n";
-	int saved = 0, skipped = 0, failed = 0;
+	int saved = 0, skipped = 0, unavailable = 0, failed = 0;
 
 	for (int i = 0; i < syms.GetCount(); i++) {
 		const String& sym = syms[i];
@@ -447,20 +453,32 @@ void HistDataDownloader::DownloadAll() {
 		}
 
 		for (int j = 0; j < years.GetCount(); j++) {
-			bool existed = FileExists(ZipPathFor(sym, years[j]));
-			bool ok = DownloadYear(sym, years[j]);
-			if (!existed) {
-				if (ok) saved++;
-				else    failed++;
-				Sleep(DOWNLOAD_DELAY_MS + Random(1500)); // politeness between real downloads
+			// Politeness pause only between years that actually hit the network
+			// for a zip; skips and server-side absences are cheap by comparison.
+			switch (DownloadYear(sym, years[j])) {
+			case HIST_DL_SAVED:
+				saved++;
+				Sleep(DOWNLOAD_DELAY_MS + Random(1500));
+				break;
+			case HIST_DL_SKIPPED:
+				skipped++;
+				break;
+			case HIST_DL_UNAVAILABLE:
+				unavailable++; // histdata.com simply does not offer this year
+				break;
+			case HIST_DL_FAILED:
+				failed++;      // real transport/rejection problem -- worth a re-run
+				Sleep(DOWNLOAD_RETRY_MS[2]);
+				break;
 			}
-			else skipped++;
 		}
 	}
 
-	Cout() << "HistData: done — saved=" << saved << " skipped=" << skipped
-	       << " failed=" << failed << " (re-run resumes where it left off)\n";
-	LOG("HistData: sweep finished saved=" << saved << " skipped=" << skipped << " failed=" << failed);
+	Cout() << "HistData: done -- saved=" << saved << " skipped=" << skipped
+	       << " unavailable=" << unavailable << " failed=" << failed
+	       << " (re-run resumes where it left off)\n";
+	LOG("HistData: sweep finished saved=" << saved << " skipped=" << skipped
+	    << " unavailable=" << unavailable << " failed=" << failed);
 }
 
 }

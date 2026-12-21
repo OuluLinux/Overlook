@@ -122,6 +122,129 @@ void HistoricalDataImport::InitTfPeriods() {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Source spike filter (Seppo-approved 2026-12-21): histdata M1 CSVs
+// occasionally carry implausible rows -- worst observed EURUSD high=1965.0001
+// at 2001-06-07 23:32, ~3 orders of magnitude off the ~1.0 series -- which
+// flowed straight into the caches and distorted range/extremes scans. Rule,
+// applied per symbol right after sorting: a row whose O/H/L/C extremes
+// deviate from the last accepted close by more than kSpikeFactor is WILD;
+// consecutive wild rows form a run; a run is DROPPED only when some row up
+// to kRecoverWindow bars after it closes back inside the pre-run band
+// (kRecoverBand around the frozen baseline) -- i.e. isolated corruption.
+// Runs that never recover are KEPT as genuine regime moves (fast CHF-style
+// repricings must survive) and re-baseline the reference. Every drop lands
+// in import-report.txt with timestamp and values; nothing is deleted
+// silently. Compaction is in-place index writes + SetCount because this
+// fork's Vector offers no Erase.
+// ---------------------------------------------------------------------------
+const double kSpikeFactor   = 2.5;  // deviation from last accepted close => wild
+const double kRecoverBand   = 1.5;  // post-run close inside +/-this band => junk
+const int    kRecoverWindow = 32;   // bars to wait for the recovery confirmation
+const int    kSpikeLogCap   = 24;   // per-symbol detail lines before elision
+
+bool SpikeWild(const HistoricalDataImport::Tick& tk, double ref) {
+	double mx = tk.h;
+	if (tk.o > mx) mx = tk.o;
+	if (tk.c > mx) mx = tk.c;
+	double mn = tk.l;
+	if (tk.o < mn) mn = tk.o;
+	if (tk.c < mn) mn = tk.c;
+	return mx > kSpikeFactor * ref || mn * kSpikeFactor < ref;
+}
+
+String SpikeWhen(const Time& t) {
+	return Format("%04d-%02d-%02d %02d:%02d", t.year, t.month, t.day, t.hour, t.minute);
+}
+
+void FilterSourceSpikes(const String& sym, Vector<HistoricalDataImport::Tick>& ticks) {
+	int n = ticks.GetCount();
+	if (n < 2)
+		return;
+	typedef HistoricalDataImport::Tick Tick;
+
+	// Baseline = first positive close; zero/negative closes neither seed nor
+	// move the reference (they are neutral, never proof of a spike).
+	double ref = 0;
+	bool have_ref = false;
+	for (int i = 0; i < n && !have_ref; i++)
+		if (ticks[i].c > 0) { ref = ticks[i].c; have_ref = true; }
+
+	int w = 0, r = 0;
+	int dropped = 0, runs_dropped = 0, runs_kept = 0, logged = 0;
+	while (r < n) {
+		if (!have_ref || !SpikeWild(ticks[r], ref)) {
+			if (w != r)
+				ticks[w] = ticks[r];
+			w++;
+			if (ticks[w - 1].c > 0) { ref = ticks[w - 1].c; have_ref = true; }
+			r++;
+			continue;
+		}
+		// Wild run [r, j) against the frozen pre-run baseline
+		int j = r;
+		while (j < n && have_ref && SpikeWild(ticks[j], ref))
+			j++;
+
+		// Recovery probe: did price come back inside the band soon after?
+		bool recovered = false;
+		int stop = j + kRecoverWindow;
+		if (stop > n)
+			stop = n;
+		for (int k = j; k < stop; k++) {
+			double c = ticks[k].c;
+			if (c > 0 && c <= kRecoverBand * ref && c >= ref / kRecoverBand) {
+				recovered = true;
+				break;
+			}
+		}
+
+		if (recovered) {
+			for (int k = r; k < j && logged < kSpikeLogCap; k++) {
+				const Tick& tk = ticks[k];
+				ReportLn("  SPIKE DROP " + sym + " " + SpikeWhen(tk.t)
+				         + " o=" + Format("%g", tk.o) + " h=" + Format("%g", tk.h)
+				         + " l=" + Format("%g", tk.l) + " c=" + Format("%g", tk.c)
+				         + " (wild vs prev close " + Format("%g", ref) + ", recovered)");
+				logged++;
+			}
+			dropped += j - r;
+			runs_dropped++;
+			r = j;   // w untouched: run rows are skipped by the compaction
+		}
+		else {
+			String when = SpikeWhen(ticks[r].t);   // read BEFORE compaction moves it
+			for (int k = r; k < j; k++) {
+				if (w != k)
+					ticks[w] = ticks[k];
+				w++;
+				if (ticks[w - 1].c > 0) { ref = ticks[w - 1].c; have_ref = true; }
+			}
+			if (logged < kSpikeLogCap) {
+				ReportLn("  SPIKE KEEP " + sym + " " + when + "-run of " + IntStr(j - r)
+				         + " wild rows: not recovered within " + IntStr(kRecoverWindow)
+				         + " bars -- kept as real movement");
+				logged++;
+			}
+			runs_kept++;
+			r = j;
+		}
+	}
+
+	if (dropped || runs_kept) {
+		ReportLn("  SPIKE FILTER " + sym + ": kept=" + IntStr(w)
+		         + " dropped=" + IntStr(dropped)
+		         + " runs_dropped=" + IntStr(runs_dropped)
+		         + " runs_kept_unrecovered=" + IntStr(runs_kept)
+		         + " (factor=" + Format("%g", kSpikeFactor) + "x band="
+		         + Format("%g", kRecoverBand) + "x window=" + IntStr(kRecoverWindow) + ")");
+		if (logged >= kSpikeLogCap)
+			ReportLn("  SPIKE FILTER " + sym + ": detail lines elided past cap " + IntStr(kSpikeLogCap));
+	}
+	if (w < n)
+		ticks.SetCount(w);
+}
+
 void HistoricalDataImport::FinalizeSymbol() {
 	if (cur_ticks.IsEmpty()) {
 		ReportLn("  STAGE SKIP " + cur_sym + " (no ticks parsed)");
@@ -135,6 +258,11 @@ void HistoricalDataImport::FinalizeSymbol() {
 		bool operator()(const Tick& a, const Tick& b) const { return a.t < b.t; }
 	};
 	Sort(cur_ticks, TickByTime());
+
+	// Source spike filter runs HERE -- after sorting (neighbors meaningful)
+	// and before staging/grid-feeding, so rejected rows never reach the
+	// caches or the higher-TF grids.
+	FilterSourceSpikes(cur_sym, cur_ticks);
 
 	String tp = TicksPath(cur_sym), gp = TimesPath(cur_sym);
 	DeleteFile(tp);

@@ -124,6 +124,15 @@ GUI_APP_MAIN {
 	
 	String dl_symbols; // -dlsymbol subset for the histdata.com downloader
 	const Vector<String>& args = CommandLine();
+	// The pair-based scanner below only inspects args at even walk positions,
+	// so a lone invocation (`Overlook.exe -import`, GetCount()==1) never ran
+	// its body and the flag was silently ignored -- the process then booted as
+	// full GUI (calendar history crawl + askbid polling) instead of importing.
+	// Recognize the bare boolean flag here regardless of position parity.
+	for(int i = 0; i < args.GetCount(); i++) {
+		if (args[i] == "-import")
+			Config::import_data = true;
+	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
 		const String& s = args[i-1];
 		if (s == "-addr") {

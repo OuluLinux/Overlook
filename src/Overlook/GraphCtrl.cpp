@@ -68,7 +68,11 @@ void GraphCtrl::GetDataRange(Core& cont, int buffer) {
     int data_begin = cont.GetBuffer(buffer).begin;
     ASSERT(data_begin >= 0);
     
-    if (cont.GetBuffer(buffer).IsEmpty()) return;
+    if (cont.GetBuffer(buffer).IsEmpty()) {
+        // TEMP(graph-empty)
+        LOG("TEMP(range) buf=" << buffer << " EMPTY -- nothing to scale");
+        return;
+    }
     
 	for(int i = 0; i < count; i++) {
         int pos = c - 1 - (shift + i + data_shift);
@@ -81,12 +85,13 @@ void GraphCtrl::GetDataRange(Core& cont, int buffer) {
 		if (get_lo && value  < lo)
 			lo = value;
     }
-    
-    DataBridge* db = dynamic_cast<DataBridge*>(&cont);
-    if (db) {
-        hi += db->GetPoint();
-        lo -= db->GetPoint();
-    }
+
+	// NOTE: no per-core point padding here. DataBridge::point defaults to
+	// 0.01 (SetPoint is never called on imported/live cores alike) and this
+	// function runs twice per candlestick core (low+high), so the old
+	// hi+=point/lo-=point padded every price chart by +-0.02 -- dwarfing a
+	// ~0.003-wide M1 window and crushing candles into a thin band near the
+	// center. Margin is applied once, proportionally, in Paint().
 }
 
 void GraphCtrl::Paint(Draw& draw) {
@@ -171,7 +176,28 @@ void GraphCtrl::Paint(Draw& draw) {
 		}
 		
 	}
-	
+
+	// Y-scale policy: the drawn range should fill the pane, leaving only a
+	// small symmetric margin top and bottom. 5% of the data span per side
+	// (~91% utilization); flat or empty windows get deterministic fallbacks
+	// so no division by a zero/huge diff can paint garbage at the center.
+	if (hi < -DBL_MAX / 2 || lo > DBL_MAX / 2) {
+		hi = 1; // nothing collectable (empty buffers): neutral baseline scale
+		lo = 0;
+	}
+	else if (hi <= lo) {
+		double m = hi * 1e-4; // single-price window: absolute-value fallback span
+		if (m < 0) m = -m;
+		if (m < 1e-5) m = 1e-5;
+		hi += m;
+		lo -= m;
+	}
+	else {
+		double pad = (hi - lo) * 0.05;
+		hi += pad;
+		lo -= pad;
+	}
+
 	DrawGrid(w, false);
 	
 	String graph_label;
@@ -207,6 +233,9 @@ void GraphCtrl::Paint(Draw& draw) {
 	DrawLines(w, *dynamic_cast<Core*>(&*src.Top()));
 	
 	w.DrawText(5,5, graph_label, StdFont(10), GrayColor());
+
+	// TEMP(graph-empty): per-paint summary -- data vs drawing verdict
+	LOG("TEMP(paint) id=" << id << " chartSym=" << chart->GetSymbol() << " chartTf=" << chart->GetTf() << " srcs=" << src.GetCount() << " data_count=" << data_count << " screen=" << real_screen_count << " count=" << count << " shift=" << shift << " hi=" << hi << " lo=" << lo << " candlestick_bd=" << (bd_src != NULL) << " label=" << graph_label);
 	
     if (show_timevalue_tool && bd_src) {
         w.DrawLine(latest_mouse_move_pt.x, 0, latest_mouse_move_pt.x, sz.cy, 1, Black());
@@ -389,12 +418,22 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
     w = r.GetWidth();
 	c = values.GetBuffer(2).GetCount();
 	diff = hi - lo;
-	
+
+	// TEMP(graph-empty): candlestick geometry inputs
+	int temp_drawn = 0;
+	LOG("TEMP(candles) sym=" << sym << " tf=" << tf << " barcount=" << c << " count=" << count << " shift=" << shift << " hi=" << hi << " lo=" << lo << " diff=" << diff << " h=" << h << " div=" << div);
+	if (c > 0) {
+		// TEMP(graph-empty): raw values of the newest bar -- proves what the draw path actually reads
+		int tp = c - 1;
+		LOG("TEMP(candles) latest idx=" << tp << " open=" << values.GetBufferValue(0, tp) << " low=" << values.GetBufferValue(1, tp) << " high=" << values.GetBufferValue(2, tp));
+	}
+
 	for(int i = 0; i < count; i++) {
         Vector<Point> P;
         double O, H, L, C;
         pos = c - (count + shift - i);
         if (pos >= c || pos < 0) continue;
+        temp_drawn++;
         
         double open  = values.GetBufferValue(0, pos);
         double low   = values.GetBufferValue(1, pos);
@@ -430,6 +469,9 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
     }
 	
     DrawBorder(W);
+
+    // TEMP(graph-empty)
+    LOG("TEMP(candles) drew=" << temp_drawn << " of screen_count=" << count);
     
     // Draw indicator about window range in total data range
 	int shift_x  = c ? (c - shift - count) * w / c : 0;
@@ -481,9 +523,12 @@ void GraphCtrl::PaintCoreLine(Draw& W, Core& cont, int shift, int buffer) {
 	}
 	
 	if (line_width == 0) draw_type = -1;
-	
+
 	buf_count = cont.GetBars();
-	
+
+	// TEMP(graph-empty): indicator-line geometry inputs
+	LOG("TEMP(line) sym=" << cont.GetSymbol() << " tf=" << cont.GetTimeframe() << " factory=" << cont.GetFactory() << " buf=" << buffer << " style=" << style << " draw_type=" << draw_type << " lw=" << line_width << " c=" << c << " buf_count=" << buf_count << " data_begin=" << data_begin << " data_shift=" << data_shift << " screen=" << real_screen_count << " count=" << count << " shift=" << shift << " hi=" << hi << " lo=" << lo << " h=" << h);
+
 	if (draw_type == 0) {
 		Vector<Point> P;
 		int begin = 0;
@@ -517,8 +562,15 @@ void GraphCtrl::PaintCoreLine(Draw& W, Core& cont, int shift, int buffer) {
 		else if (line_style == STYLE_DASHDOT)		line_width = PEN_DASHDOT;
 		else if (line_style == STYLE_DASHDOTDOT)	line_width = PEN_DASHDOTDOT;
 		
-		if (P.GetCount() >= 2)
+		if (P.GetCount() >= 2) {
 			W.DrawPolyline(P, line_width, value_color);
+			// TEMP(graph-empty)
+			LOG("TEMP(line)   drew polyline points=" << P.GetCount());
+		}
+		else {
+			// TEMP(graph-empty)
+			LOG("TEMP(line)   NO polyline -- points=" << P.GetCount() << " (screen range produced no visible samples)");
+		}
 	}
 	else if (draw_type == 1) {
 		for(int i = 0; i < real_screen_count; i++) {

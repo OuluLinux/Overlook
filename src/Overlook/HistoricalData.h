@@ -6,6 +6,7 @@
 namespace Overlook {
 
 class HistoricalDataImport {
+public:
 	struct Tick : Moveable<Tick> {
 		Time t;
 		double o, h, l, c;
@@ -17,6 +18,7 @@ class HistoricalDataImport {
 		Vector<Tick> ticks;
 	};
 
+private:
 	Array<SymbolData> all_data;
 	Index<Time> master_timeline;
 

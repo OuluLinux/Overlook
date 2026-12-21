@@ -190,6 +190,143 @@ int MapPairToSymbol(const String& pair) {
 	return best;
 }
 
+// ---------------------------------------------------------------------------
+// Higher-timeframe aggregation (per-TF cache export)
+//
+// The GUI's timeframe windows load their own caches (dirs 0-<sym>-<tf>-...);
+// offline those were empty shells, so H1/D1/... painted zero data. These
+// helpers derive every broker timeframe > M1 from the imported M1 ticks:
+// bucket-align each tick onto its timeframe's grid, merge per bucket, and
+// hand the result to the same sweep-consume fill + audit discipline as the
+// M1 export. Bucketing by floored timestamp is inherently immune to the
+// source CSVs' ordering glitches (the class of bug fixed in cb5fbe5): a
+// spliced row simply lands in its correct bucket regardless of position.
+// ---------------------------------------------------------------------------
+
+struct AggBar : Moveable<AggBar> {
+	Time t;      // bucket start (grid key)
+	Time ot, ct; // timestamps of the earliest/latest tick merged into this bar
+	double o, h, l, c;
+	int v;
+	AggBar() : o(0), h(0), l(0), c(0), v(0) {}
+};
+
+struct AggBarByTime {
+	bool operator()(const AggBar& a, const AggBar& b) const {return a.t < b.t;}
+};
+
+// Calendar periods this exporter knows how to floor. Sub-day timeframes must
+// divide the day evenly (all standard broker TFs do: 5/15/30/60/120/240/720).
+bool PeriodSupported(int mins) {
+	if (mins <= 0) return false;
+	if (mins < 1440) return 1440 % mins == 0;
+	return mins == 1440 || mins == 10080 || mins == 43200;
+}
+
+void StepDayBack(int& y, int& m, int& d) {
+	if (--d < 1) {
+		if (--m < 1) { m = 12; y--; }
+		static const int DIM[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+		d = DIM[m - 1];
+		if (m == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))) d = 29;
+	}
+}
+
+// Floor a timestamp onto its timeframe bucket start using pure calendar-field
+// math (no epoch/TZ arithmetic -- source times are wall-clock fields).
+bool FloorBucket(const Time& t, int mins, Time& out) {
+	if (mins >= 1440) {
+		if (mins == 1440) {                      // D1
+			out = Time(t.year, t.month, t.day, 0, 0, 0);
+			return true;
+		}
+		if (mins == 10080) {                     // W1: Monday midnight
+			int y = t.year, m = t.month, d = t.day;
+			for (int k = 0; k < 7; k++) {        // DayOfWeek: 0=Sunday .. 6=Saturday
+				Time probe(y, m, d, 0, 0, 0);
+				if (DayOfWeek(probe) == 1) {
+					out = probe;
+					return true;
+				}
+				StepDayBack(y, m, d);
+			}
+			return false; // unreachable
+		}
+		if (mins == 43200) {                     // MN1: first of month
+			out = Time(t.year, t.month, 1, 0, 0, 0);
+			return true;
+		}
+		return false;
+	}
+	if (1440 % mins) return false;
+	int mod = t.hour * 60 + t.minute;            // source seconds are always 0
+	mod -= mod % mins;
+	out = Time(t.year, t.month, t.day, mod / 60, mod % 60, 0);
+	return true;
+}
+
+// Merge a symbol's M1 ticks into timeframe buckets. Order-independent by
+// construction: consecutive ticks sharing a floored key fold together, then
+// the sorted result merges any same-key runs the source ordering split
+// apart. Open/close follow earliest/latest tick TIME (not file position),
+// extremes fold commutatively -- a spliced or duplicated row lands in its
+// correct bucket regardless of where it sits in the file. Caveat: an exact
+// duplicate row adds its volume twice (noise-level for a batch import; the
+// M1 cache stays the tick-fidelity source of truth).
+void FoldTickIntoBar(AggBar& b, const HistoricalDataImport::Tick& tk) {
+	if (tk.t < b.ot) { b.ot = tk.t; b.o = tk.o; }
+	if (tk.t > b.ct) { b.ct = tk.t; b.c = tk.c; }
+	if (tk.h > b.h)  b.h = tk.h;
+	if (tk.l < b.l)  b.l = tk.l;
+	b.v += tk.v;
+}
+
+void FoldBarIntoBar(AggBar& d, const AggBar& s) {
+	if (s.ot < d.ot) { d.ot = s.ot; d.o = s.o; }
+	if (s.ct > d.ct) { d.ct = s.ct; d.c = s.c; }
+	if (s.h > d.h)   d.h = s.h;
+	if (s.l < d.l)   d.l = s.l;
+	d.v += s.v;
+}
+
+Vector<AggBar> AggregateBars(const Vector<HistoricalDataImport::Tick>& ticks, int mins) {
+	Vector<AggBar> runs;
+	Time cur_key;
+	bool bucket_open = false;
+	for (int i = 0; i < ticks.GetCount(); i++) {
+		const HistoricalDataImport::Tick& tk = ticks[i];
+		Time bs;
+		if (!FloorBucket(tk.t, mins, bs)) continue; // pre-validated by PeriodSupported
+		if (bucket_open && bs == cur_key) {
+			FoldTickIntoBar(runs.Top(), tk);
+		}
+		else {
+			runs.Add();
+			AggBar& b = runs.Top();
+			b = AggBar();
+			b.t = bs;
+			b.ot = b.ct = tk.t;
+			b.o = tk.o; b.h = tk.h; b.l = tk.l; b.c = tk.c;
+			b.v = tk.v;
+			cur_key = bs;
+			bucket_open = true;
+		}
+	}
+
+	Sort(runs, AggBarByTime());
+
+	Vector<AggBar> out;
+	for (int i = 0; i < runs.GetCount(); i++) {
+		if (out.GetCount() && out.Top().t == runs[i].t)
+			FoldBarIntoBar(out.Top(), runs[i]);
+		else {
+			out.Add();
+			out.Top() = runs[i];
+		}
+	}
+	return out;
+}
+
 } // anonymous namespace
 
 void HistoricalDataImport::ExportToCache() {
@@ -198,6 +335,10 @@ void HistoricalDataImport::ExportToCache() {
 	ReportLn("EXPORT START pairs=" + IntStr(all_data.GetCount()));
 
 	try {
+	Vector<int> sym_ids(all_data.GetCount());
+	for (int k = 0; k < sym_ids.GetCount(); k++)
+		sym_ids[k] = -1;
+
 	for (int i = 0; i < all_data.GetCount(); i++) {
 		const SymbolData& sd = all_data[i];
 		ReportLn(sd.name + " ticks=" + IntStr(sd.ticks.GetCount()));
@@ -209,6 +350,7 @@ void HistoricalDataImport::ExportToCache() {
 			continue;
 		}
 		mapped++;
+		sym_ids[i] = sym_id;
 
 		// Create a DataBridge core for this symbol at M1 (tf=0)
 		ReportLn("  calling CreateSingle(sym_id=" + IntStr(sym_id) + ")");
@@ -299,6 +441,118 @@ void HistoricalDataImport::ExportToCache() {
 		db->StoreCache();
 		ReportLn("  CACHE STORED " + sd.name + " sym_id=" + IntStr(sym_id)
 		         + " rows=" + IntStr(master_timeline.GetCount()));
+	}
+
+	// -----------------------------------------------------------------------
+	// Higher timeframes: derive every broker period > M1 from the same ticks.
+	// Each TF gets its own hole-free master grid (union of bucket starts over
+	// all symbols, sorted) so symbols stay index-synced at that timeframe --
+	// the synced-timeline property extended above M1. Fill reuses the
+	// sweep-consume march + completion audit proven by the M1 path.
+	// -----------------------------------------------------------------------
+	{
+		String period_dump;
+		for (int i = 0; i < sys.GetPeriodCount(); i++)
+			period_dump += IntStr(i) + "=" + sys.GetPeriodString(i)
+			             + "(" + IntStr(sys.GetPeriod(i)) + "m) ";
+		ReportLn("PERIOD TABLE " + period_dump);
+
+		for (int tfi = 0; tfi < sys.GetPeriodCount(); tfi++) {
+			int mins = sys.GetPeriod(tfi);
+			if (mins <= 1) continue; // M1 exported tick-level above
+			if (!PeriodSupported(mins)) {
+				ReportLn("TF[" + IntStr(tfi) + "] " + sys.GetPeriodString(tfi)
+				         + " (" + IntStr(mins) + "m): unsupported bucket size -- skipped");
+				continue;
+			}
+
+			Index<Time> grid;
+			Vector<Vector<AggBar> > bars_per_sym(all_data.GetCount());
+			for (int i = 0; i < all_data.GetCount(); i++) {
+				if (sym_ids[i] == -1) continue;
+				bars_per_sym[i] = AggregateBars(all_data[i].ticks, mins);
+				for (int b = 0; b < bars_per_sym[i].GetCount(); b++)
+					grid.FindAdd(bars_per_sym[i][b].t);
+			}
+			Vector<Time> grid_sorted = grid.PickKeys();
+			Sort(grid_sorted);
+			ReportLn("TF EXPORT [" + IntStr(tfi) + "] " + sys.GetPeriodString(tfi)
+			         + " bucket=" + IntStr(mins) + "m grid=" + IntStr(grid_sorted.GetCount()));
+
+			for (int i = 0; i < all_data.GetCount(); i++) {
+				if (sym_ids[i] == -1) continue;
+				const SymbolData& sd = all_data[i];
+				const Vector<AggBar>& bars = bars_per_sym[i];
+
+				Core* db = sys.CreateSingle(0, sym_ids[i], tfi);
+				if (!db) {
+					ReportLn("  FAILED CreateSingle sym_id=" + IntStr(sym_ids[i])
+					         + " tf=" + IntStr(tfi));
+					continue;
+				}
+
+				Output& out = db->GetOutput(0);
+				Buffer& open_buf = out.buffers[0];
+				Buffer& low_buf  = out.buffers[1];
+				Buffer& high_buf = out.buffers[2];
+				Buffer& vol_buf  = out.buffers[3];
+				Buffer& time_buf = out.buffers[4];
+				Buffer& new_buf  = out.buffers[5];
+
+				int n = grid_sorted.GetCount();
+				open_buf.SetCount(n);
+				low_buf.SetCount(n);
+				high_buf.SetCount(n);
+				vol_buf.SetCount(n);
+				time_buf.SetCount(n);
+				new_buf.SetCount(n);
+
+				int bi = 0;
+				double last_o = 0, last_l = 0, last_h = 0, last_v = 0;
+				bool first = true;
+				for (int j = 0; j < n; j++) {
+					Time g = grid_sorted[j];
+					bool is_new = false;
+					while (bi < bars.GetCount() && bars[bi].t <= g) {
+						const AggBar& bar = bars[bi++];
+						last_o = bar.o;
+						last_l = bar.l;
+						last_h = bar.h;
+						last_v = bar.v;
+						if (bar.t == g)
+							is_new = true;
+					}
+					if (is_new)
+						first = false;
+					if (first && bi < bars.GetCount()) {
+						const AggBar& bar = bars[bi];
+						last_o = bar.o;
+						last_l = bar.l;
+						last_h = bar.h;
+						last_v = 0;
+					}
+					open_buf.Set(j, last_o);
+					low_buf.Set(j, last_l);
+					high_buf.Set(j, last_h);
+					vol_buf.Set(j, last_v);
+					time_buf.Set(j, g.Get() - Time(1970, 1, 1).Get());
+					new_buf.Set(j, is_new ? 1.0 : 0.0);
+				}
+
+				if (bi != bars.GetCount())
+					ReportLn("  WARNING " + sd.name + " tf=" + IntStr(tfi)
+					         + ": bucket-march consumed " + IntStr(bi)
+					         + "/" + IntStr(bars.GetCount()) + " -- grid beyond data coverage!");
+				else
+					ReportLn("  bucket-march OK " + sd.name + " tf=" + IntStr(tfi) + ": "
+					         + IntStr(bi) + "/" + IntStr(bars.GetCount()) + " consumed");
+
+				db->StoreCache();
+				ReportLn("  TF CACHE STORED " + sd.name + " tf=" + IntStr(tfi)
+				         + " (" + sys.GetPeriodString(tfi) + ") sym_id=" + IntStr(sym_ids[i])
+				         + " rows=" + IntStr(n));
+			}
+		}
 	}
 	} // end try
 	catch (...) {

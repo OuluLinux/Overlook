@@ -20,6 +20,7 @@ void Buffer::Inc(int i, double value) {
 	EnsureLoaded(); // runtime memory streaming: materialize before read-modify-write
 	if (check_cio) check_cio->SafetyInspect(i);
 	this->value[i] += value;
+	if (i < earliest_write) earliest_write = i; // dirty-mark like Set (parity with the release inline)
 }
 #endif
 
@@ -69,8 +70,9 @@ void Core::ClearContent() {
 	bars = 0;
 	counted = 0;
 	for(int i = 0; i < buffers.GetCount(); i++) {
-		buffers[i]->value.Clear();
-		buffers[i]->cached_rows = 0; // runtime memory streaming: cache metadata must not outlive wiped content
+		// Wipes content AND metadata bookkeeping; mode lands on FULL (not
+		// EVICTED) so wiped rows can never resurrect from a stale .bin file.
+		buffers[i]->ClearRuntime();
 	}
 	for(int i = 0; i < subcores.GetCount(); i++) {
 		subcores[i].ClearContent();
@@ -259,12 +261,11 @@ void Core::Refresh() {
 			reserve -= reserve % 512;
 			for (auto& o : outputs) {
 				for (auto& b : o.buffers) {
-					// Runtime memory streaming: grow REAL storage -- ensure an
-					// evicted buffer's history is re-materialized before the
-					// re-size, so SetCount extends instead of zero-filling it.
-					b.EnsureLoaded();
-					b.value.Reserve(reserve);
-					b.value.SetCount(count, 0);
+					// Runtime memory streaming + windowing: one call replaces
+					// EnsureLoaded + raw value.Reserve/SetCount -- grows tail-at-
+					// span windows in RAM without file I/O, preserves history,
+					// and promotes when the re-size cannot be expressed in-window.
+					b.ResizeGeometry(reserve, count);
 				}
 			}
 			for (auto& l : labels) {

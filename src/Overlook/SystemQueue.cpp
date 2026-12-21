@@ -478,15 +478,7 @@ void System::ProcessJobs() {
 void System::ProcessJobs() {
 	jobs_stopped = false;
 
-	// TEMP(budget-trace): why did the sweep thread only fire a handful of times?
-	// Log entry, periodic iteration state, and the exact exit condition.
-	int dbg_iter = 0;
-	ReleaseLog("TRC(jobs) ProcessJobs enter jobs=" + IntStr(job_threads.GetCount()));
-
 	while (jobs_running && !Thread::IsShutdownThreads()) {
-		if (++dbg_iter % 50 == 0)
-			ReleaseLog("TRC(jobs) iter=" + IntStr(dbg_iter) + " job_threads=" + IntStr(job_threads.GetCount()));
-
 		LOCK(job_lock) {
 			int running = 0;
 			int max_running = GetUsedCpuCores();
@@ -519,8 +511,6 @@ void System::ProcessJobs() {
 		for(int i = 0; i < 10 && jobs_running; i++)
 			Sleep(100);
 	}
-
-	ReleaseLog("TRC(jobs) ProcessJobs exit iter=" + IntStr(dbg_iter) + " jobs_running=" + IntStr(jobs_running ? 1 : 0) + " shutdown=" + IntStr(Thread::IsShutdownThreads() ? 1 : 0));
 
 	LOCK(job_lock) {
 		for (auto& job : job_threads)	job.PutStop(); // Don't wait

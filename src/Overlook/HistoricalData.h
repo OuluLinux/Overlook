@@ -7,11 +7,6 @@ namespace Overlook {
 
 class HistoricalDataImport {
 public:
-	// TEMP(diag): shutdown-hang localization -- release.log marker proving
-	// the stage-object destructor ran during CLI exit (members free AFTER
-	// this body, so a following gap indicts member teardown, not entry).
-	~HistoricalDataImport();
-
 	struct Tick : Moveable<Tick> {
 		Time t;
 		double o, h, l, c;

@@ -11,8 +11,11 @@ static int WallClockSecs() {
 // Runtime memory streaming (2026-12-21).
 //
 // Two halves live here:
-//  1. Buffer::EnsureLoaded / Buffer::ReleaseForEviction -- the lazy-residency
-//     mechanics every buffer value accessor routes through.
+//  1. Buffer residency mechanics -- whole-buffer lazy reload (EnsureLoaded /
+//     PromoteBufferLocked) AND viewport windowing (EnsureRange pages chunk-
+//     aligned spans around whatever indices readers touch; Seppo directive:
+//     graphs need only the data they show). Both serialize through one
+//     process-wide spinlock with deferred accounting.
 //  2. CacheBudget -- the whitelist registry + LRU enforcement that decides
 //     which idle, explicitly-released cores may give up their materialized
 //     values while the process keeps a hard cap on resident cache bytes.
@@ -32,6 +35,8 @@ namespace Overlook {
 // ---------------------------------------------------------------------------
 // Buffer lazy residency
 // ---------------------------------------------------------------------------
+// Buffer lazy residency (whole-buffer streaming + viewport windowing)
+// ---------------------------------------------------------------------------
 
 // Residency transitions are serialized through one process-wide spinlock.
 // Without it, two chart-refresh threads materializing (or growing) a SHARED
@@ -39,14 +44,23 @@ namespace Overlook {
 // a raw Begin() pointer -> dangling -> access violation. Seen live 2026-12-21
 // (exit 0xC0000005 minutes into a multi-chart GUI session). Cold loads are
 // rare events, so a global lock costs nothing on the hot path: the unlocked
-// `loaded` fast check short-circuits every warm access.
+// mode fast checks short-circuit every warm access.
 static Upp::SpinLock& GetResidencyLock() {
 	static Upp::SpinLock lock;
 	return lock;
 }
 
-// Full materialization body; caller holds the residency lock. `loaded = true`
-// is the LAST write so other threads never observe a half-filled Vector.
+// Viewport-windowing geometry (Seppo directive 2026-12-21: graphs need only
+// the data they show). A windowed buffer pages in CHUNK_ROWS-aligned spans
+// around whatever indices readers touch, capped at MAX_SPAN_ROWS per buffer
+// (~512 KB) so even a heavily scrolled chain stays budget-friendly; one
+// M1 OHLCV chain then costs single-digit MB instead of ~300 MB.
+static const int CHUNK_ROWS    = 8192;   // 64 KB page-in quantum
+static const int MAX_SPAN_ROWS = 65536;  // resident span ceiling per buffer
+
+// Whole-file materialization body; caller holds the residency lock. mode/
+// win_base publication order matters: value is filled FIRST, then metadata,
+// then mode last, so no other thread ever observes a half-filled Vector.
 // Returns the newly materialized byte count (0 for non-cache-backed/empty);
 // sets `miss` when the backing file vanished. CacheBudget accounting is done
 // by the CALLER AFTER releasing the residency lock -- taking the budget mutex
@@ -57,9 +71,10 @@ static int64 ReloadBufferLocked(const Buffer& buf, bool& miss) {
 	if (buf.cache_file.IsEmpty()) {
 		// Not cache-backed (runtime-computed output that never reached a
 		// StoreCache, or geometry-sized scratch storage). Nothing to reload
-		// from; mark loaded so hot paths don't re-enter this branch forever.
-		buf.loaded = true;
+		// from; mark full so hot paths don't re-enter this branch forever.
 		buf.cached_rows = (int)buf.value.GetCount();
+		buf.win_base = 0;
+		buf.mode = Buffer::ModeFull;
 		return 0;
 	}
 
@@ -70,8 +85,10 @@ static int64 ReloadBufferLocked(const Buffer& buf, bool& miss) {
 		// log the anomaly once (Seppo audit style) rather than retry-storming.
 		miss = true;
 		ReleaseLog(Format("MEMDBG load-miss file=%s expected_rows=%d -> treating as empty", buf.cache_file, buf.cached_rows));
-		buf.loaded = true;
-		buf.cached_rows = (int)buf.value.GetCount();
+		buf.value.Clear();
+		buf.cached_rows = 0;
+		buf.win_base = 0;
+		buf.mode = Buffer::ModeFull;
 		return 0;
 	}
 
@@ -87,36 +104,314 @@ static int64 ReloadBufferLocked(const Buffer& buf, bool& miss) {
 		ReleaseLog(Format("MEMDBG reload-resync file=%s stored_rows=%d actual_rows=%d", buf.cache_file, buf.cached_rows, count));
 
 	buf.cached_rows = count;
-	buf.loaded = true; // published last -- see note above
+	buf.win_base = 0;
+	buf.mode = Buffer::ModeFull; // published last -- see note above
 	ReleaseLog(Format("MEMDBG reload file=%s rows=%d", buf.cache_file, count));
 	return (int64)count * sizeof(double);
 }
 
+// Promotion to FULL with dirty-span preservation; caller holds the lock.
+// A windowed buffer can carry unsaved rows (live writes not yet Persisted
+// by Put). Wholesale replacement by the file content would drop them, so
+// the current span is stashed, the file loaded, and the stash overlaid on
+// top afterwards (window rows ARE the file truth except for dirty ones).
+static int64 PromoteBufferLocked(const Buffer& buf, bool& miss) {
+	Vector<double> stash;
+	int stash_base = 0;
+	bool have_stash = buf.mode == Buffer::ModeWindow && buf.HasUnsavedWrites() && !buf.value.IsEmpty();
+	if (have_stash) {
+		// Vector copy-assign is deleted in this fork -- size + element copy.
+		stash.SetCount((int)buf.value.GetCount());
+		for(int j = 0; j < (int)buf.value.GetCount(); j++)
+			stash[j] = buf.value[j];
+		stash_base = buf.win_base;
+	}
+	int64 bytes = ReloadBufferLocked(buf, miss);
+	if (have_stash) {
+		for(int j = 0; j < (int)stash.GetCount(); j++) {
+			int idx = stash_base + j;
+			if (idx >= 0 && idx < (int)buf.value.GetCount())
+				buf.value[idx] = stash[j];
+		}
+	}
+	return bytes;
+}
+
+// Choose the resident span [s_lo..s_hi] (absolute, inclusive) serving request
+// [lo..hi]: chunk-aligned anchor plus one chunk of prefetch margin on each
+// side, capped at MAX_SPAN_ROWS. Requests at least as wide as the cap load
+// exactly what was asked (unavoidable -- persistence of a huge dirty extent).
+static void ComputeWindowSpan(const Buffer& buf, int lo, int hi, int& s_lo, int& s_hi) {
+	int total = buf.cached_rows > 0 ? buf.cached_rows : 0;
+	if (total <= 0) {
+		s_lo = s_hi = -1;
+		return;
+	}
+	if (lo < 0)
+		lo = 0;
+	if (hi > total - 1)
+		hi = total - 1;
+	if (hi < lo)
+		Swap(lo, hi);
+	if (hi - lo + 1 >= MAX_SPAN_ROWS) {
+		s_lo = lo;
+		s_hi = hi;
+		return;
+	}
+	int want = hi - lo + 1 + 2 * CHUNK_ROWS;
+	if (want > MAX_SPAN_ROWS)
+		want = MAX_SPAN_ROWS;
+	int base = (lo / CHUNK_ROWS) * CHUNK_ROWS;
+	if (base + want > total) {
+		base = total - want;
+		if (base < 0)
+			base = 0;
+	}
+	s_lo = base;
+	s_hi = base + want - 1;
+	if (s_hi > total - 1)
+		s_hi = total - 1;
+	if (s_hi < hi) {
+		// Right-edge clamp shaved the request tail: re-anchor right, dropping
+		// left margin only (still within cap).
+		s_hi = hi;
+		if (s_hi - s_lo + 1 > MAX_SPAN_ROWS)
+			s_lo = s_hi - MAX_SPAN_ROWS + 1;
+	}
+}
+
+// Page in absolute rows [lo..hi] inclusive from the backing file. Caller
+// holds the residency lock. Empty result + miss set when unreadable/short.
+static Vector<double> ReadRowsLocked(const Buffer& buf, int lo, int hi, bool& miss) {
+	miss = false;
+	FileIn in(buf.cache_file);
+	if (!in.IsOpen()) {
+		miss = true;
+		return Vector<double>();
+	}
+	int64 nbytes = ((int64)(hi - lo) + 1) * (int64)sizeof(double);
+	in.Seek((int64)lo * (int64)sizeof(double));
+	Vector<double> out;
+	out.SetCount((int)(hi - lo + 1));
+	if (!out.IsEmpty()) {
+		int got = in.Get(out.Begin(), (int)nbytes);
+		if (got != (int)nbytes) {
+			// Short read: torn/partial file -- surface as a miss rather than
+			// publishing zeros where real history belongs.
+			miss = true;
+			return Vector<double>();
+		}
+	}
+	return out;
+}
+
 void Buffer::EnsureLoaded() const {
-	if (loaded)
+	if (mode == ModeFull)
 		return; // warm fast path: lock-free
+
+	// Accounting baseline: cache-backed buffers only (non-cache runtime storage
+	// never entered the resident total -- matches pre-windowing behavior where
+	// ReloadBufferLocked returned 0 bytes for them).
+	bool counted = !cache_file.IsEmpty();
+	int64 prior = (counted && mode != ModeEvicted) ? (int64)value.GetCount() * sizeof(double) : 0;
 
 	Upp::SpinLock& lock = GetResidencyLock();
 	lock.Enter();
 	bool miss = false;
-	int64 bytes = 0;
 	try {
-		if (!loaded)
-			bytes = ReloadBufferLocked(*this, miss);
+		if (mode != ModeFull)
+			PromoteBufferLocked(*this, miss);
 	}
 	catch (...) {
 		lock.Leave();
 		throw;
 	}
 	lock.Leave();
+	if (counted) {
+		int64 now = (mode == ModeEvicted) ? 0 : (int64)value.GetCount() * sizeof(double);
+		int64 delta = now - prior;
+		if (delta > 0)
+			CacheBudget::Get().NoteReload(delta);   // page-in event + sum
+		else if (delta < 0)
+			CacheBudget::Get().NoteResident(delta); // vanished-file reset: sum-only fix
+	}
 	if (miss)
 		CacheBudget::Get().NoteMiss();
-	else if (bytes > 0)
-		CacheBudget::Get().NoteReload(bytes);
+}
+
+// Make absolute rows [lo..hi] resident. Element-wise consumers (paints,
+// tooltips, auto-scale, indicator sweeps) route here; the FULL mode fast
+// path is lock-free, so warm windows cost nothing beyond a compare.
+void Buffer::EnsureRange(int lo, int hi) const {
+	int total = cached_rows > 0 ? cached_rows : 0;
+	if (mode == ModeFull)
+		return; // everything resident, win_base == 0
+	if (total <= 0) {
+		// No known rows: nothing to page in. A non-cache-backed buffer adopts
+		// empty-full semantics (parity with legacy empty vectors); a cache-
+		// backed one keeps waiting for metadata that never comes.
+		if (cache_file.IsEmpty()) {
+			value.Clear();
+			cached_rows = 0;
+			win_base = 0;
+			mode = ModeFull;
+		}
+		return;
+	}
+	if (lo < 0)
+		lo = 0;
+	if (hi > total - 1)
+		hi = total - 1;
+	if (lo > hi)
+		Swap(lo, hi);
+
+	// Accounting baseline mirrors EnsureLoaded: signed deltas keep the resident
+	// total truthful across page-ins (+), promotions (+ whole - displaced span)
+	// and vanished-file resets (-).
+	bool counted = !cache_file.IsEmpty();
+	int64 prior = (counted && mode != ModeEvicted) ? (int64)value.GetCount() * sizeof(double) : 0;
+
+	Upp::SpinLock& lock = GetResidencyLock();
+	lock.Enter();
+	bool miss = false;
+	try {
+		if (mode == ModeFull || (mode == ModeWindow && lo >= win_base && hi < win_base + (int)value.GetCount())) {
+			// Warm: concurrent promotion or the span already covers the request.
+		}
+		else {
+			int s_lo, s_hi;
+			ComputeWindowSpan(*this, lo, hi, s_lo, s_hi);
+			if (cache_file.IsEmpty()) {
+				// Not cache-backed and somehow not FULL: adopt current storage
+				// as full-resident (runtime buffers never window).
+				cached_rows = (int)value.GetCount();
+				win_base = 0;
+				mode = ModeFull;
+			}
+			else if (HasUnsavedWrites() && !(earliest_write <= s_lo && s_hi >= total - 1)) {
+				// Dirty-span safety, decided against the COMPUTED span: dropping
+				// a window loses rows that match neither the new span nor the
+				// file. Unsaved rows live somewhere in [earliest_write, total-1];
+				// unless the span covers that whole extent, promote to FULL
+				// instead (stash-overlay merge preserves them).
+				PromoteBufferLocked(*this, miss);
+			}
+			else {
+				// Clean, or dirty with the span covering the whole dirty extent:
+				// page the computed span; Swap frees the displaced storage.
+				Vector<double> chunk = ReadRowsLocked(*this, s_lo, s_hi, miss);
+				if (miss) {
+					// File vanished mid-session: treat as empty-full (legacy
+					// parity) and log once rather than retry-storming.
+					ReleaseLog(Format("MEMDBG load-miss file=%s expected_rows=%d -> treating as empty", cache_file, cached_rows));
+					value.Clear();
+					cached_rows = 0;
+					win_base = 0;
+					mode = ModeFull;
+				}
+				else {
+					Swap(value, chunk); // value := paged span; chunk := displaced old (freed)
+					win_base = s_lo;
+					mode = ModeWindow;
+				}
+			}
+		}
+	}
+	catch (...) {
+		lock.Leave();
+		throw;
+	}
+	lock.Leave();
+	if (counted) {
+		int64 now = (mode == ModeEvicted) ? 0 : (int64)value.GetCount() * sizeof(double);
+		int64 delta = now - prior;
+		if (delta > 0)
+			CacheBudget::Get().NoteReload(delta);   // page-in event + sum
+		else if (delta < 0)
+			CacheBudget::Get().NoteResident(delta); // reset/discard: sum-only fix
+	}
+	if (miss)
+		CacheBudget::Get().NoteMiss();
+}
+
+void Buffer::SetCount(int n) {
+	if (mode == ModeWindow && !cache_file.IsEmpty()) {
+		int cur = cached_rows;
+		if (n > cur && win_base + (int)value.GetCount() == cur) {
+			// Span sits at the logical tail: extend densely with zeros --
+			// mirrors legacy Vector::SetCount zero-fill without any file I/O.
+			value.SetCount((int)value.GetCount() + (n - cur), 0.0);
+			cached_rows = n;
+			return;
+		}
+		if (n <= cur && n >= win_base && n - win_base <= (int)value.GetCount()) {
+			// Truncation inside the resident span.
+			value.SetCount(n - win_base);
+			cached_rows = n;
+			return;
+		}
+	}
+	EnsureLoaded(); // any other shape: full materialization, legacy semantics below
+	value.SetCount(n, 0.0);
+	cached_rows = (int)value.GetCount();
+}
+
+void Buffer::Add(double d) {
+	int n = GetCount();
+	if (mode == ModeWindow && !cache_file.IsEmpty() && n > 0) {
+		EnsureRange(n - 1, n - 1); // tail coverage (dirty-guard may promote inside)
+		if (mode == ModeWindow && win_base + (int)value.GetCount() == n) {
+			value.Add(d);
+			cached_rows = n + 1;
+			if (n < earliest_write) earliest_write = n;
+			return;
+		}
+	}
+	if (mode != ModeFull)
+		EnsureLoaded();
+	value.Add(d);
+	if (mode == ModeFull)
+		cached_rows = (int)value.GetCount();
+	else
+		cached_rows = n + 1;
+	if (n < earliest_write) earliest_write = n;
+}
+
+void Buffer::ResizeGeometry(int reserve, int count) {
+	// Core::Refresh output-sizing pass. Legacy trio was EnsureLoaded +
+	// value.Reserve + value.SetCount(count, 0): extends with zeros while
+	// PRESERVING prefix history. Tail-at-span windows extend identically
+	// in RAM; anything else promotes first (history must survive re-size).
+	if (mode == ModeWindow && !cache_file.IsEmpty()) {
+		int cur = cached_rows;
+		if (count > cur && win_base + (int)value.GetCount() == cur) {
+			value.SetCount((int)value.GetCount() + (count - cur), 0.0);
+			cached_rows = count;
+			return;
+		}
+		if (count <= cur && count >= win_base && count - win_base <= (int)value.GetCount()) {
+			value.SetCount(count - win_base);
+			cached_rows = count;
+			return;
+		}
+	}
+	EnsureLoaded();
+	value.Reserve(reserve);
+	value.SetCount(count, 0);
+	cached_rows = (int)value.GetCount();
+}
+
+void Buffer::ClearRuntime() {
+	value.Clear();
+	cached_rows = 0;
+	win_base = 0;
+	// Deliberately ModeFull, NOT ModeEvicted: wiped content must never
+	// resurrect from a stale .bin on the next access.
+	mode = ModeFull;
 }
 
 void Buffer::ReleaseForEviction() {
-	if (!loaded || cache_file.IsEmpty())
+	if (mode == ModeEvicted || cache_file.IsEmpty())
 		return;
 	Upp::SpinLock& lock = GetResidencyLock();
 	lock.Enter();
@@ -130,7 +425,7 @@ void Buffer::ReleaseForEviction() {
 		// this genuinely returns RAM to the OS. Metadata (cached_rows/cache_file)
 		// stays behind so GetCount() keeps reporting truth without materializing.
 		value.Clear();
-		loaded = false;
+		mode = ModeEvicted;
 	}
 	catch (...) {
 		lock.Leave();
@@ -248,12 +543,6 @@ bool CacheBudget::CoreEvictable(Core& core) {
 }
 
 void CacheBudget::Enforce() {
-	// TEMP(stream-debug): heartbeat proving the enforcement tick is alive and
-	// exposing the gate values -- remove once the GUI eviction test concludes.
-	static int dbg_calls = 0;
-	if (++dbg_calls <= 3 || dbg_calls % 50 == 0)
-		ReleaseLog("MEMDBG TICK calls=" + IntStr(dbg_calls) + " enabled=" + IntStr(enabled ? 1 : 0) + " mb=" + IntStr(Config::mem_budget_mb) + " resident=" + IntStr64(resident_bytes) + " entries=" + IntStr(entries.GetCount()));
-
 	if (!enabled)
 		return;
 	int mb = Config::mem_budget_mb;

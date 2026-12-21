@@ -559,20 +559,31 @@ typedef const double ConstDouble;
 
 // Class for default visual settings for a single visible line of an indicator
 //
-// Runtime memory streaming (2026-12-21): the value storage is LAZY-RESIDENT.
-// A cache-backed buffer (cache_file set by CoreIO::Get at load time) may have
-// its Vector released by CacheBudget while idle -- only the metadata (row
-// count via cached_rows) survives eviction, and the first value access
-// transparently re-materializes from the .bin file (EnsureLoaded). The cache
-// context and residency state are mutable so const readers (Get/Begin/Top/...)
-// can trigger the reload without changing any consumer signature; every value
-// accessor routes through EnsureLoaded, so no caller can observe staleness.
-// Buffers copied while loaded stay independently materialized (copies never
-// reload), preserving pre-streaming copy semantics.
+// Runtime memory streaming (2026-12-21) + viewport windowing (same day, Seppo
+// directive: "Graph should require only the data it needs, not the full
+// timeline. Scroll in graph requires different part of data."). The value
+// storage is lazy-resident at CHUNK granularity. A cache-backed buffer
+// (cache_file set by CoreIO::Get at load time) lives in one of three modes:
+//   ModeFull    -- value holds the ENTIRE logical row range [0, GetCount());
+//                  legacy behavior, what Begin()/End()/Serialize expect.
+//   ModeWindow  -- value is a dense SPAN over absolute rows
+//                  [win_base, win_base + value.GetCount()) -- just what some
+//                  consumer asked for (viewport paints ~100-300 candles, live
+//                  tail appends). Indexed access outside the span pages in an
+//                  aligned chunk on demand; scrolling moves the span.
+//   ModeEvicted -- storage released; metadata (cached_rows/cache_file) survives.
+// Residency transitions serialize through one process-wide spinlock (see
+// CacheBudget.cpp); accounting is deferred until after the unlock. Full-history
+// consumers (bulk persistence I/O via Begin/End, Serialize, indicator sweeps
+// that dirty far-apart rows) PROMOTE to ModeFull -- degrading to pre-windowing
+// behavior rather than breaking. Every GUI read path is element-wise through
+// Get/GetUnsafe (consumer audit 2026-12-21), so no caller needed rewiring.
 class Buffer : public Moveable<Buffer> {
 
 public:
-	mutable Vector<double> value;
+	enum ResidencyMode { ModeEvicted = 0, ModeFull = 1, ModeWindow = 2 };
+
+	mutable Vector<double> value;   // FULL: whole timeline; WINDOW: dense span starting at win_base
 	String label;
 	Color clr;
 	int style, line_style, line_width, chr, begin, shift, earliest_write;
@@ -580,33 +591,40 @@ public:
 
 	// ---- cache context (set by CoreIO::Get; survives eviction) ----
 	mutable String cache_file;    // absolute <output>-<buffer>-<subcore>.bin path; empty => not cache-backed
-	mutable int cached_rows = -1; // row count from cache metadata (the truth while unloaded)
-	mutable bool loaded = true;   // false => value storage released; EnsureLoaded() re-reads cache_file
+	mutable int cached_rows = -1; // logical row count (the truth while not ModeFull)
+	mutable int mode = ModeFull;  // residency state; ModeFull keeps the legacy "loaded" meaning
+	mutable int win_base = 0;     // absolute index of value[0] when ModeWindow
 	mutable int evicted_at = 0;   // epoch secs of the last eviction -- anti-thrash cooldown input
 
-	void EnsureLoaded() const;    // implemented in CacheBudget.cpp (lazy reload from cache_file)
-	void ReleaseForEviction();    // free value storage, keep metadata (CacheBudget sweep)
-	bool IsLoaded() const {return loaded;}
+	void EnsureLoaded() const;                   // promote to ModeFull (merges dirty span rows)
+	void EnsureRange(int lo, int hi) const;      // make rows [lo..hi] resident (chunk page-in / span move)
+	void SetCount(int i);                        // out-of-line: tail-extend/shrink windows, else promote
+	void Add(double d);                          // out-of-line: tail append under window semantics
+	void ResizeGeometry(int reserve, int count); // Core::Refresh re-size without clobbering history
+	void ClearRuntime();                         // wipe content + metadata bookkeeping (ClearContent)
+	void ReleaseForEviction();                   // free value storage, keep metadata (CacheBudget sweep)
+	bool IsLoaded() const {return mode != ModeEvicted;}
+	bool IsFull() const {return mode == ModeFull;}
 	bool HasUnsavedWrites() const {return earliest_write != INT_MAX;}
+	// Pointer to an absolute row INSIDE the resident span -- valid only directly
+	// after an EnsureRange(lo,hi) covering abs (persistence bulk writes use it).
+	const double* DataAt(int abs) const {return value.Begin() + (abs - win_base);}
 
 public:
 	Buffer() : clr(Black()), style(0), line_width(1), chr('^'), begin(0), shift(0), line_style(0), visible(true), earliest_write(INT_MAX) {}
 	void Serialize(Stream& s) {EnsureLoaded(); s % value % label % clr % style % line_style % line_width % chr % begin % shift % visible;}
-	void SetCount(int i) {EnsureLoaded(); value.SetCount(i, 0.0);}
-	// Add marks the new tail dirty like Set/Inc do: without this, appended-but-
-	// not-yet-stored rows look "clean" (earliest_write == INT_MAX) and an
-	// eviction sweep could drop them silently (data-loss bug found 2026-12-21
-	// during the GUI eviction test).
-	void Add(double d) {EnsureLoaded(); int i = (int)value.GetCount(); value.Add(d); if (i < earliest_write) earliest_write = i;}
-	void Reserve(int n) {EnsureLoaded(); value.Reserve(n);}
+	// Reserve is a capacity hint only; skipping it while windowed changes nothing
+	// observable (page-ins allocate as needed), and forcing residency for a hint
+	// would defeat the whole mechanism.
+	void Reserve(int n) {if (mode == ModeFull) value.Reserve(n);}
 
 	int GetResetEarliestWrite() {int i = earliest_write; earliest_write = INT_MAX; return i;}
 	// Metadata-first: reports the truth without triggering a load, so range
-	// logic stays cheap even for evicted buffers.
-	int GetCount() const {return loaded ? (int)value.GetCount() : (cached_rows > 0 ? cached_rows : 0);}
+	// logic stays cheap even for evicted or windowed buffers.
+	int GetCount() const {return mode == ModeFull ? (int)value.GetCount() : (cached_rows > 0 ? cached_rows : 0);}
 	bool IsEmpty() const {return GetCount() == 0;}
-	double GetUnsafe(int i) const {EnsureLoaded(); return value[i];}
-	double Top() const {EnsureLoaded(); return value.Top();}
+	double GetUnsafe(int i) const {EnsureRange(i, i); return value[i - win_base];}
+	double Top() const {int n = GetCount(); if (n <= 0) return 0.0; EnsureRange(n - 1, n - 1); return value[(n - 1) - win_base];}
 
 	ConstDouble* Begin() const {EnsureLoaded(); return value.Begin();}
 	ConstDouble* End()   const {EnsureLoaded(); return value.End();}
@@ -621,9 +639,12 @@ public:
 	void Set(int i, double value);
 	void Inc(int i, double value);
 	#else
-	double Get(int i) const {EnsureLoaded(); return value[i];}
-	void Set(int i, double value) {EnsureLoaded(); this->value[i] = value; if (i < earliest_write) earliest_write = i;}
-	void Inc(int i, double value) {EnsureLoaded(); this->value[i] += value;}
+	// In FULL mode win_base == 0, so these reduce to the legacy forms exactly.
+	double Get(int i) const {EnsureRange(i, i); return value[i - win_base];}
+	void Set(int i, double value) {EnsureRange(i, i); this->value[i - win_base] = value; if (i < earliest_write) earliest_write = i;}
+	// Inc dirty-marks like Set/Add: unmarked increments could be swept away
+	// before Put persisted them (latent gap found in the 2026-12-21 write-path audit).
+	void Inc(int i, double value) {EnsureRange(i, i); this->value[i - win_base] += value; if (i < earliest_write) earliest_write = i;}
 	#endif
 
 
@@ -760,8 +781,11 @@ public:
 
 	void Enforce();            // sweep between job passes; called from System::ProcessJobs
 
-	// Event hooks (called from Buffer::EnsureLoaded / ReleaseForEviction paths)
+	// Event hooks (called from Buffer::EnsureLoaded / EnsureRange / ReleaseForEviction paths)
+	// Windowing made residency deltas signed: a promotion replaces a smaller
+	// span with the whole file (+), a vanished-file reset drops storage (-).
 	void NoteReload(int64 bytes) {reloads++; resident_bytes += bytes;}
+	void NoteResident(int64 delta) {resident_bytes += delta;}
 	void NoteMiss() {misses++;}
 	void NoteEvicted(int64 bytes) {evictions++; freed_bytes += bytes; resident_bytes -= bytes;}
 };

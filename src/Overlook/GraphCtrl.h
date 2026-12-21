@@ -105,9 +105,6 @@ public:
 	void GraphCtrlRefresh() {Refresh();}
 	void AddSource(Ptr<CoreIO> new_src) {
 		this->src.Add(new_src);
-		// TEMP(graph-empty): trace which cores get wired into each graph pane
-		if (new_src)
-			LOG("TEMP(addsource) factory=" << new_src->GetFactory() << " sym=" << new_src->GetSymbol() << " tf=" << new_src->GetTimeframe() << " outputs=" << new_src->GetOutputCount() << " buffers=" << new_src->GetBufferCount());
 	}
 	void SetRightOffset(bool b=true) {right_offset = b;}
 	virtual void Paint(Draw& w);

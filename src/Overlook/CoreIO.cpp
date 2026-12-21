@@ -210,21 +210,28 @@ void CoreIO::Put(Stream& out, const String& dir, int subcore_id) {
 		for(int j = 0; j < output.buffers.GetCount(); j++) {
 			Buffer& buf = output.buffers[j];
 
-			// Runtime memory streaming: materialize before the incremental read
-			// -- an evicted buffer would otherwise store from released storage.
-			buf.EnsureLoaded();
-
-			// Store values incrementally
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", i, j, subcore_id));
 			FileAppend out(file);
 			if (!out.IsOpen())
 				continue;
-			
+
 			int begin = buf.GetResetEarliestWrite();
-			int64 add = begin != INT_MAX ? buf.value.GetCount() - begin : -1;
+			if (begin == INT_MAX)
+				continue; // clean -- nothing to persist. (Pre-windowing this
+			             // path materialized EVERY buffer on every store pass;
+			             // that defeated windowed residency wholesale.)
+
+			// Store values incrementally -- window-aware: make only the dirty
+			// extent resident instead of promoting the whole buffer. Huge dirty
+			// extents promote inside EnsureRange by design (they must be written
+			// from RAM anyway).
+			int n = buf.GetCount();
+			buf.EnsureRange(begin, n > 0 ? n - 1 : begin);
+
+			int64 add = n - begin;
 			if (add > 0) {
-				out.Seek(begin * sizeof(double));
-				out.Put(buf.value.Begin() + begin, (int)(add * sizeof(double)));
+				out.Seek((int64)begin * sizeof(double));
+				out.Put(buf.DataAt(begin), (int)(add * sizeof(double)));
 			}
 		}
 	}
@@ -239,8 +246,6 @@ void CoreIO::LoadCache() {
 	
 	String file = AppendFileName(dir, "core.bin");
 	FileIn in(file);
-	// TEMP(graph-empty): load-side trace -- release.log visible even without _DEBUG
-	ReleaseLog(Format("CIDBG LoadCache sym=%d tf=%d factory=%d hash=%d dir=%s corebin_open=%d", sym_id, tf_id, factory, hash, dir, (int)in.IsOpen()));
 	if (!in.IsOpen())
 		return;
 	
@@ -270,7 +275,6 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 	int output_count = 0;
 	in % output_count;
 	if (output_count != outputs.GetCount()) {
-		ReleaseLog(Format("CIDBG Get subcore=%d ABORT output count mismatch stored=%d runtime=%d", subcore_id, output_count, outputs.GetCount()));
 		LOG("CoreIO::LoadCache: error: output count mismatch");
 		return;
 	}
@@ -278,7 +282,6 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 	int persistent_count = 0;
 	in % persistent_count;
 	if (persistent_count != persistents.GetCount()) {
-		ReleaseLog(Format("CIDBG Get subcore=%d ABORT persistent count mismatch stored=%d runtime=%d", subcore_id, persistent_count, persistents.GetCount()));
 		LOG("CoreIO::LoadCache: error: persistent variable count mismatch");
 		return;
 	}
@@ -289,11 +292,9 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 	int job_count;
 	in % job_count;
 	if (job_count != jobs.GetCount()) {
-		ReleaseLog(Format("CIDBG Get subcore=%d ABORT job count mismatch stored=%d runtime=%d", subcore_id, job_count, jobs.GetCount()));
-		LOG("CoreIO::LoadCache: error: persistent variable count mismatch");
+		LOG("CoreIO::LoadCache: error: job count mismatch");
 		return;
 	}
-	ReleaseLog(Format("CIDBG Get subcore=%d headers OK counted=%d bars=%d labels=%d persistents=%d jobs=%d", subcore_id, counted, bars, labels.GetCount(), persistents.GetCount(), jobs.GetCount()));
 	for(int i = 0; i < jobs.GetCount(); i++)
 		in % jobs[i];
 	
@@ -309,7 +310,6 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 		Output& output = outputs[i];
 		
 		if (output.phase != phase || output.type != type || output.visible != visible) {
-			ReleaseLog(Format("CIDBG Get subcore=%d ABORT output %d type mismatch stored(p=%d t=%d v=%d) runtime(p=%d t=%d v=%d)", subcore_id, i, phase, type, visible, output.phase, output.type, output.visible));
 			LOG("CoreIO::LoadCache: error: output type mismatch");
 			return;
 		}
@@ -317,18 +317,20 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 		for(int j = 0; j < output.buffers.GetCount(); j++) {
 			Buffer& buf = output.buffers[j];
 
-			// Runtime memory streaming (2026-12-21): attach the cache context
-			// and DEFER materialization. The row count comes from a cheap file
-			// size probe (metadata truth for GetCount while unloaded); the rows
-			// themselves load on first value access via Buffer::EnsureLoaded.
-			// This is what caps startup residency: LoadCache reads headers only.
+			// Runtime memory streaming + viewport windowing (2026-12-21): attach
+			// the cache context and DEFER materialization. The row count comes
+			// from a cheap file size probe (metadata truth for GetCount while
+			// evicted); rows page in on first access -- whole-buffer via
+			// EnsureLoaded (Begin/End/Serialize/promote paths) or span-wise via
+			// EnsureRange (element-wise paint/read paths). This is what caps
+			// startup residency: LoadCache reads headers only.
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", i, j, subcore_id));
 			buf.cache_file = file;
 			FileIn probe(file);
 			int count = probe.IsOpen() ? (int)(probe.GetSize() / sizeof(double)) : 0;
 			buf.cached_rows = count;
-			buf.loaded = false;
-			ReleaseLog(Format("CIDBG Get subcore=%d out=%d buf=%d deferred rows=%d open=%d file=%s", subcore_id, i, j, count, probe.IsOpen() ? 1 : 0, file));
+			buf.win_base = 0;
+			buf.mode = Buffer::ModeEvicted;
 		}
 	}
 	

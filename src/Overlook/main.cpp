@@ -236,6 +236,33 @@ static void ChartDiagRun(const String& spec) {
 	ReleaseLog("DIAG wrote " + out + " rects=" + IntStr(g_diag_candle_rects.GetCount()));
 }
 
+// -hstinfo [<dir>]: inventory MT4 terminal .hst history files (server-history
+// layer phase P1). Pure file IO -- no System init needed, runs and exits.
+// Directory resolution: explicit argument > "hst_dir=" in tmp\overlook.ini >
+// default Weltrade-Demo history folder of the local terminal data root.
+static void HstInfoRun(const String& dir_arg) {
+	String dir = dir_arg;
+	if (dir.IsEmpty()) {
+		FileIn ini(GetOverlookFile("overlook.ini"));
+		if (ini.IsOpen()) {
+			while (!ini.IsEof()) {
+				Vector<String> kv = Split(ini.GetLine(), '=');
+				if (kv.GetCount() == 2 && kv[0] == "hst_dir") {
+					dir = kv[1];
+					break;
+				}
+			}
+		}
+	}
+	if (dir.IsEmpty())
+		dir = "C:\\Users\\sblo\\AppData\\Roaming\\MetaQuotes\\Terminal\\92DAB93DBAC329BD7B85E6ED8915F64F\\history\\Weltrade-Demo";
+	if (!DirectoryExists(dir)) {
+		Cout() << "HSTINFO: directory not found: " << dir << "\n";
+		return;
+	}
+	HstFile::Inventory(dir, GetOverlookFile("hst-inventory.txt"));
+}
+
 GUI_APP_MAIN {
 	//GenerateNets();
 	WriteKeepalive();
@@ -264,6 +291,8 @@ GUI_APP_MAIN {
 	
 	String dl_symbols; // -dlsymbol subset for the histdata.com downloader
 	String diag_spec;  // -diag "SYM,TF,OUTPUT_FILE" headless chart render diagnostic
+	String hst_dir;    // -hstinfo [<dir>] scan MT4 terminal .hst history files
+	bool hstinfo = false;
 	const Vector<String>& args = CommandLine();
 	// The pair-based scanner below only inspects args at even walk positions,
 	// so a lone invocation (`Overlook.exe -import`, GetCount()==1) never ran
@@ -273,6 +302,8 @@ GUI_APP_MAIN {
 	for(int i = 0; i < args.GetCount(); i++) {
 		if (args[i] == "-import")
 			Config::import_data = true;
+		if (args[i] == "-hstinfo")
+			hstinfo = true;
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
 		const String& s = args[i-1];
@@ -298,10 +329,20 @@ GUI_APP_MAIN {
 		else if (s == "-diag") {
 			diag_spec = args[i];
 		}
+		else if (s == "-hstinfo") {
+			hst_dir = args[i];
+			hstinfo = true;
+		}
 		else if (s == "-extremumtest") {
 			TestExtremumCache();
 			return;
 		}
+	}
+
+	// Phase P1: .hst inventory needs no System/MT4 -- run it head-right-away.
+	if (hstinfo) {
+		HstInfoRun(hst_dir);
+		return;
 	}
 	
 	

@@ -42,6 +42,7 @@ file
 	Core readonly separator,
 	Common.h,
 	Common.cpp,
+	CacheBudget.cpp,
 	Core.h,
 	CoreIO.cpp,
 	Core.cpp,

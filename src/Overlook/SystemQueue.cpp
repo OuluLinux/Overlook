@@ -451,7 +451,13 @@ void System::Process(CoreItem& ci, bool store_cache, bool store_cache_if_init) {
 
 void System::ProcessJobs() {
 	bool break_loop = false;
-	
+
+	// Runtime memory streaming: sweep between job passes, never mid-pass. The
+	// manager enforces Config::mem_budget_mb against released-and-idle cores
+	// only; busy/dirty/owned cores are skipped inside Enforce(). Disabled in
+	// batch modes (main.cpp switches the manager off for CLI paths).
+	CacheBudget::Get().Enforce();
+
 	TimeStop ts;
 	do {
 		if (job_threads.IsEmpty())

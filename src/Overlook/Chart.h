@@ -4,15 +4,21 @@
 namespace Overlook {
 
 class ChartManager;
+class Core;
 
 class Chart : public SubWindowCtrl {
-	
+
 protected:
 	friend class Overlook;
 	friend class GraphCtrl;
-	
+
 	Array<ChartObject> objects;
 	Vector<Ptr<CoreItem> > work_queue;
+	// Runtime memory streaming: raw refs to the cores this chart currently
+	// displays. Acquired with CacheBudget while shown (ineligible for eviction),
+	// released on chain replacement / window teardown. Raw pointers on purpose
+	// (cores live in System::data; no lifetime extension into static teardown).
+	Vector<Core*> held_cores;
 	Array<GraphCtrl> graphs;
 	Splitter split;
 	FactoryDeclaration decl;
@@ -39,6 +45,14 @@ public:
 	~Chart();
 	
 	void PostRefresh() {PostCallback(THISBACK(Refresh0));}
+	void ReleaseHeldCores() {
+		// Give back every CacheBudget reference this chart holds; the cores then
+		// become idle eviction candidates (oldest-released first under pressure).
+		CacheBudget& budget = CacheBudget::Get();
+		for(int i = 0; i < held_cores.GetCount(); i++)
+			budget.Release(held_cores[i]);
+		held_cores.Clear();
+	}
 	void ClearCores();
 	GraphCtrl& AddGraph(Ptr<CoreIO> src);
 	void SetGraph();

@@ -18,6 +18,7 @@ INI_INT(start_time, 0, "Starting time");
 INI_INT(server_port, 17001, "Server listening port");
 INI_INT(server_max_sessions, 100, "Server max simultaneous client sessions");
 INI_STRING(server_title, "Unnamed server", "Server title");
+INI_INT(mem_budget_mb, 1024, "Hard cap (MB) on resident runtime cache memory in interactive sessions; 0 or less = unlimited");
 
 INI_BOOL(email_enable, false, "Enable email autochartist events");
 INI_STRING(email_user, "", "Email username");
@@ -367,8 +368,14 @@ GUI_APP_MAIN {
 		HstInfoRun(hst_dir);
 		return;
 	}
-	
-	
+
+	// Runtime memory streaming: every batch/CLI mode keeps today's unlimited-
+	// residency behavior byte-identical -- the import pipeline already streams
+	// by design, and -diag/-merge/download-only runs must not evict underfoot.
+	// (-hstinfo above never reaches a System, so nothing to switch off there.)
+	if (Config::import_data || mergemode || !diag_spec.IsEmpty() || Config::use_internet_m1_data)
+		CacheBudget::Get().SetEnabled(false);
+
 	{
 		LoaderWindow loader;
 		loader.Start();

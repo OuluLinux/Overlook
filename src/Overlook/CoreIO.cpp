@@ -209,7 +209,11 @@ void CoreIO::Put(Stream& out, const String& dir, int subcore_id) {
 		
 		for(int j = 0; j < output.buffers.GetCount(); j++) {
 			Buffer& buf = output.buffers[j];
-			
+
+			// Runtime memory streaming: materialize before the incremental read
+			// -- an evicted buffer would otherwise store from released storage.
+			buf.EnsureLoaded();
+
 			// Store values incrementally
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", i, j, subcore_id));
 			FileAppend out(file);
@@ -313,21 +317,18 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 		for(int j = 0; j < output.buffers.GetCount(); j++) {
 			Buffer& buf = output.buffers[j];
 
-			// Store values incrementally
+			// Runtime memory streaming (2026-12-21): attach the cache context
+			// and DEFER materialization. The row count comes from a cheap file
+			// size probe (metadata truth for GetCount while unloaded); the rows
+			// themselves load on first value access via Buffer::EnsureLoaded.
+			// This is what caps startup residency: LoadCache reads headers only.
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", i, j, subcore_id));
-			FileIn in(file);
-			if (!in.IsOpen()) {
-				ReleaseLog(Format("CIDBG Get subcore=%d out=%d buf=%d file missing: %s", subcore_id, i, j, file));
-				LOG("CoreIO::LoadCache: error: file doesn't exist: " + file);
-				continue;
-			}
-
-			int count = (int)(in.GetSize() / sizeof(double));
-			if (count > 0) {
-				buf.value.SetCount(count);
-				in.Get(buf.value.Begin(), count * sizeof(double));
-			}
-			ReleaseLog(Format("CIDBG Get subcore=%d out=%d buf=%d loaded count=%d first=%.5f last=%.5f", subcore_id, i, j, count, count > 0 ? buf.value[0] : 0.0, count > 0 ? buf.value[count-1] : 0.0));
+			buf.cache_file = file;
+			FileIn probe(file);
+			int count = probe.IsOpen() ? (int)(probe.GetSize() / sizeof(double)) : 0;
+			buf.cached_rows = count;
+			buf.loaded = false;
+			ReleaseLog(Format("CIDBG Get subcore=%d out=%d buf=%d deferred rows=%d open=%d file=%s", subcore_id, i, j, count, probe.IsOpen() ? 1 : 0, file));
 		}
 	}
 	

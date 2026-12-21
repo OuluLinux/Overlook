@@ -4,17 +4,20 @@ namespace Overlook {
 	
 #ifdef flagDEBUG
 double Buffer::Get(int i) const {
+	EnsureLoaded(); // runtime memory streaming: materialize before safety inspect + read
 	if (check_cio) check_cio->SafetyInspect(i);
 	return value[i];
 }
 
 void Buffer::Set(int i, double value) {
+	EnsureLoaded(); // runtime memory streaming: materialize before writing through
 	if (check_cio) check_cio->SafetyInspect(i);
 	this->value[i] = value;
 	if (i < earliest_write) earliest_write = i;
 }
 
 void Buffer::Inc(int i, double value) {
+	EnsureLoaded(); // runtime memory streaming: materialize before read-modify-write
 	if (check_cio) check_cio->SafetyInspect(i);
 	this->value[i] += value;
 }
@@ -67,6 +70,7 @@ void Core::ClearContent() {
 	counted = 0;
 	for(int i = 0; i < buffers.GetCount(); i++) {
 		buffers[i]->value.Clear();
+		buffers[i]->cached_rows = 0; // runtime memory streaming: cache metadata must not outlive wiped content
 	}
 	for(int i = 0; i < subcores.GetCount(); i++) {
 		subcores[i].ClearContent();
@@ -236,7 +240,9 @@ void Core::Refresh() {
 		// M5 stretched to the M1 grid count -> "0-data" windows). Self-heal the
 		// bar accounting so GetBars()/GetCounted() match the buffers.
 		if (dynamic_cast<DataBridge*>(this)) {
-			int have = (outputs.GetCount() && outputs[0].buffers.GetCount()) ? outputs[0].buffers[0].value.GetCount() : 0;
+			// GetCount is metadata-first under runtime memory streaming: reports
+			// the cached truth even while the buffer is evicted (unloaded).
+			int have = (outputs.GetCount() && outputs[0].buffers.GetCount()) ? outputs[0].buffers[0].GetCount() : 0;
 			if (have > 0) {
 				bars = have;
 				counted = have;
@@ -253,6 +259,10 @@ void Core::Refresh() {
 			reserve -= reserve % 512;
 			for (auto& o : outputs) {
 				for (auto& b : o.buffers) {
+					// Runtime memory streaming: grow REAL storage -- ensure an
+					// evicted buffer's history is re-materialized before the
+					// re-size, so SetCount extends instead of zero-filling it.
+					b.EnsureLoaded();
 					b.value.Reserve(reserve);
 					b.value.SetCount(count, 0);
 				}

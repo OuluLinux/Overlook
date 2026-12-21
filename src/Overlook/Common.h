@@ -38,6 +38,11 @@ extern Upp::IniInt server_port;
 extern Upp::IniInt server_max_sessions;
 extern Upp::IniString server_title;
 
+// Runtime memory streaming: hard cap (MB) on the resident memory of cache-backed
+// buffer values during interactive sessions; <= 0 disables enforcement (escape
+// hatch). Batch/CLI modes switch the budget manager off entirely regardless.
+extern Upp::IniInt mem_budget_mb;
+
 extern Upp::IniBool email_enable;
 extern Upp::IniString email_user;
 extern Upp::IniString email_pass;
@@ -553,33 +558,56 @@ typedef const double ConstDouble;
 
 
 // Class for default visual settings for a single visible line of an indicator
+//
+// Runtime memory streaming (2026-12-21): the value storage is LAZY-RESIDENT.
+// A cache-backed buffer (cache_file set by CoreIO::Get at load time) may have
+// its Vector released by CacheBudget while idle -- only the metadata (row
+// count via cached_rows) survives eviction, and the first value access
+// transparently re-materializes from the .bin file (EnsureLoaded). The cache
+// context and residency state are mutable so const readers (Get/Begin/Top/...)
+// can trigger the reload without changing any consumer signature; every value
+// accessor routes through EnsureLoaded, so no caller can observe staleness.
+// Buffers copied while loaded stay independently materialized (copies never
+// reload), preserving pre-streaming copy semantics.
 class Buffer : public Moveable<Buffer> {
-	
+
 public:
-	Vector<double> value;
+	mutable Vector<double> value;
 	String label;
 	Color clr;
 	int style, line_style, line_width, chr, begin, shift, earliest_write;
 	bool visible;
-	
+
+	// ---- cache context (set by CoreIO::Get; survives eviction) ----
+	mutable String cache_file;    // absolute <output>-<buffer>-<subcore>.bin path; empty => not cache-backed
+	mutable int cached_rows = -1; // row count from cache metadata (the truth while unloaded)
+	mutable bool loaded = true;   // false => value storage released; EnsureLoaded() re-reads cache_file
+
+	void EnsureLoaded() const;    // implemented in CacheBudget.cpp (lazy reload from cache_file)
+	void ReleaseForEviction();    // free value storage, keep metadata (CacheBudget sweep)
+	bool IsLoaded() const {return loaded;}
+	bool HasUnsavedWrites() const {return earliest_write != INT_MAX;}
+
 public:
 	Buffer() : clr(Black()), style(0), line_width(1), chr('^'), begin(0), shift(0), line_style(0), visible(true), earliest_write(INT_MAX) {}
-	void Serialize(Stream& s) {s % value % label % clr % style % line_style % line_width % chr % begin % shift % visible;}
-	void SetCount(int i) {value.SetCount(i, 0.0);}
-	void Add(double d) {value.Add(d);}
-	void Reserve(int n) {value.Reserve(n);}
-	
+	void Serialize(Stream& s) {EnsureLoaded(); s % value % label % clr % style % line_style % line_width % chr % begin % shift % visible;}
+	void SetCount(int i) {EnsureLoaded(); value.SetCount(i, 0.0);}
+	void Add(double d) {EnsureLoaded(); value.Add(d);}
+	void Reserve(int n) {EnsureLoaded(); value.Reserve(n);}
+
 	int GetResetEarliestWrite() {int i = earliest_write; earliest_write = INT_MAX; return i;}
-	int GetCount() const {return value.GetCount();}
-	bool IsEmpty() const {return value.IsEmpty();}
-	double GetUnsafe(int i) const {return value[i];}
-	double Top() const {return value.Top();}
-	
-	ConstDouble* Begin() const {return value.Begin();}
-	ConstDouble* End()   const {return value.End();}
-	double* Begin() {return value.Begin();}
-	double* End()   {return value.End();}
-	
+	// Metadata-first: reports the truth without triggering a load, so range
+	// logic stays cheap even for evicted buffers.
+	int GetCount() const {return loaded ? (int)value.GetCount() : (cached_rows > 0 ? cached_rows : 0);}
+	bool IsEmpty() const {return GetCount() == 0;}
+	double GetUnsafe(int i) const {EnsureLoaded(); return value[i];}
+	double Top() const {EnsureLoaded(); return value.Top();}
+
+	ConstDouble* Begin() const {EnsureLoaded(); return value.Begin();}
+	ConstDouble* End()   const {EnsureLoaded(); return value.End();}
+	double* Begin() {EnsureLoaded(); return value.Begin();}
+	double* End()   {EnsureLoaded(); return value.End();}
+
 	// Some utility functions for checking that indicator values are strictly L-R
 	#ifdef flagDEBUG
 	CoreIO* check_cio = NULL;
@@ -588,12 +616,12 @@ public:
 	void Set(int i, double value);
 	void Inc(int i, double value);
 	#else
-	double Get(int i) const {return value[i];}
-	void Set(int i, double value) {this->value[i] = value; if (i < earliest_write) earliest_write = i;}
-	void Inc(int i, double value) {this->value[i] += value;}
+	double Get(int i) const {EnsureLoaded(); return value[i];}
+	void Set(int i, double value) {EnsureLoaded(); this->value[i] = value; if (i < earliest_write) earliest_write = i;}
+	void Inc(int i, double value) {EnsureLoaded(); this->value[i] += value;}
 	#endif
-	
-	
+
+
 };
 
 
@@ -683,6 +711,55 @@ typedef const Label ConstLabel;
 class Core;
 class System;
 class CoreItem;
+
+// Runtime memory streaming budget manager (implementation: CacheBudget.cpp).
+// Whitelist model: only cores explicitly Acquire-d by an owning component
+// (a chart window today; batch scopes later) are tracked -- everything else
+// stays invisible and is never evicted. Enforce() caps the event-maintained
+// resident-bytes total at Config::mem_budget_mb by releasing the value storage
+// of least-recently-released candidates. Buffer objects and their cache
+// contexts survive eviction; first access reloads from the .bin file.
+// Safety guards before any release: candidate must have zero acquiring refs,
+// no job pass in flight (IsBusy), and no unsaved writes (earliest_write dirty
+// guard protects live tick accumulation that has not reached StoreCache yet).
+// Registry holds RAW Core* pointers on purpose: cores live in System::data for
+// the program lifetime, and a raw-pointer registry keeps the static-destruction
+// zone free of new destructors (see the 2026-12-21 shutdown-hang post-mortem).
+class CacheBudget {
+	Mutex lock;
+
+	struct Entry {
+		Core* core = NULL;   // kept alive by System::data; never dereferenced once released away
+		int refs = 0;        // acquiring components; > 0 => ineligible for eviction
+		int64 last_seq = 0;  // monotonic stamp recorded when refs hit 0 (candidate ordering)
+	};
+	Vector<Entry> entries;
+	int64 seq = 0;             // monotonic event counter (no wall-clock dependency)
+	int64 resident_bytes = 0;  // event-maintained sum of materialized buffer bytes
+	int64 reloads = 0, misses = 0, evictions = 0, freed_bytes = 0;
+	int sweeps = 0;
+	bool enabled = true;
+
+	static void CollectBuffers(CoreIO& io, Vector<Buffer*>& out);
+	static int64 CoreResidentBytes(Core& core);
+	static bool CoreEvictable(Core& core);
+
+public:
+	static CacheBudget& Get();
+
+	void SetEnabled(bool on) {enabled = on;}
+	bool IsEnabled() const {return enabled;}
+
+	void Acquire(Core* core);  // register / increment the owning-component ref count
+	void Release(Core* core);  // decrement; hitting zero makes the core an LRU eviction candidate
+
+	void Enforce();            // sweep between job passes; called from System::ProcessJobs
+
+	// Event hooks (called from Buffer::EnsureLoaded / ReleaseForEviction paths)
+	void NoteReload(int64 bytes) {reloads++; resident_bytes += bytes;}
+	void NoteMiss() {misses++;}
+	void NoteEvicted(int64 bytes) {evictions++; freed_bytes += bytes; resident_bytes -= bytes;}
+};
 
 class Source : Moveable<Source> {
 	

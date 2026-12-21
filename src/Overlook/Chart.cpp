@@ -18,6 +18,9 @@ Chart::Chart() {
 Chart::~Chart() {
 	refresh_lock.Enter();
 	refresh_lock.Leave();
+	// Runtime memory streaming: hand the chart's core references back so the
+	// budget manager can treat the chain as idle (eviction candidate under cap).
+	ReleaseHeldCores();
 }
 
 void Chart::Init(int symbol, const FactoryDeclaration& decl, int tf) {
@@ -56,6 +59,24 @@ void Chart::RefreshCore() {
 			sys.GetCoreQueue(work_queue, sym_ids, tf_ids, indi_ids);
 			Swap(work_queue, this->work_queue);
 		}
+
+		// Runtime memory streaming: claim CacheBudget refs on the whole chain
+		// BEFORE processing/rendering, so a concurrent budget sweep can never
+		// evict what this chart is about to show. Acquire-new happens before
+		// release-old so a shared chain (same sym/tf/factory rebuilt for another
+		// window) never dips to zero refs in between. Empty queues leave the
+		// previous holdings intact -- the chart still displays the old chain.
+		if (!work_queue.IsEmpty() && work_queue.Top()->core) {
+			CacheBudget& budget = CacheBudget::Get();
+			for(int q = 0; q < work_queue.GetCount(); q++)
+				if (work_queue[q]->core)
+					budget.Acquire(work_queue[q]->core.Get()); // One<Core>::Get -- raw, non-owning view
+			ReleaseHeldCores();
+			held_cores.SetCount(work_queue.GetCount());
+			for(int q = 0; q < work_queue.GetCount(); q++)
+				held_cores[q] = work_queue[q]->core ? work_queue[q]->core.Get() : NULL;
+		}
+
 		RefreshCoreData(true);
 
 		// TEMP(graph-empty): trace what the queue produced for this chart

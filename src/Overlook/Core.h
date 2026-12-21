@@ -139,6 +139,7 @@ protected:
 	friend class System;
 	friend class Buffer;
 	friend class Job;
+	friend class CacheBudget; // runtime memory streaming: sweeps walk outputs/buffers/subcores
 	
 	typedef Ptr<CoreIO> CoreIOPtr;
 	
@@ -226,8 +227,10 @@ public:
 	int GetSymbol() const {return sym_id;}
 	String GetCacheDirectory();
 	Color GetBufferColor(int i) {return buffers[i]->clr;}
-	double GetBufferValue(int i, int shift) {return buffers[i]->value[shift];}
-	double GetBufferValue(int shift) {return outputs[0].buffers[0].value[shift];}
+	// GetUnsafe routes through EnsureLoaded (runtime memory streaming): a direct
+	// value[] touch here would read released storage for evicted buffers.
+	double GetBufferValue(int i, int shift) {return buffers[i]->GetUnsafe(shift);}
+	double GetBufferValue(int shift) {return outputs[0].buffers[0].GetUnsafe(shift);}
 	int GetBufferStyle(int i) {return buffers[i]->style;}
 	int GetBufferArrow(int i) {return buffers[i]->chr;}
 	int GetBufferLineWidth(int i) {return buffers[i]->line_width;}
@@ -268,9 +271,10 @@ class DataBridge;
 
 class Core : public CoreIO {
 public: System* sys; System& GetSys() {return *sys;}
-	
+
 protected:
 	friend class CoreIO;
+	friend class CacheBudget; // runtime memory streaming: sweeps recurse into subcores
 	
 	// Settings
 	String short_name;
@@ -351,6 +355,9 @@ public:
 	DataBridge* GetDataBridge();
 	bool IsJobsFinished() const;
 	bool IsDependencyJobsFinished() const;
+	// Runtime memory streaming: a job pass is in flight between EnterJob/LeaveJob;
+	// CacheBudget never evicts a busy core's buffers.
+	bool IsBusy() const {return current_thrd != NULL;}
 	Job& GetCurrentJob() {return *current_job;}
 	JobThread& GetCurrentThread() {return *current_thrd;}
 	

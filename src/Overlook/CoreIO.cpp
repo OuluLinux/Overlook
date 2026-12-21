@@ -76,26 +76,51 @@ void CoreIO::SetInput(int input_id, int sym_id, int tf_id, CoreIO& core, int out
 	}
 }
 
+// Resolve an input slot to the Source that should actually serve it.
+//
+// Exact-key lookup (HashSymTf(sym, tf)) fails whenever the caller's identity
+// differs from the key the producer was registered under -- most notably when
+// a higher-timeframe core consumes the M1 DataBridge source: the source is
+// stored under HashSymTf(sym, 0), while shorthand lookups computed from the
+// consumer's own symbol/timeframe ask for HashSymTf(sym, H). VectorMap::Get
+// would then index value[-1] (Find returns -1 on miss): Vcont.h bounds assert
+// in debug builds, out-of-bounds read in release -- the crashing/empty graph
+// sub-windows. When exactly one source is connected to the input, its intent
+// is unambiguous regardless of which key it was stored under, so fall back to
+// it instead of dereferencing garbage.
+static const Source& ResolveInputSource(const Input& in, int key, int input_no) {
+	int i = in.Find(key);
+	if (i < 0)
+		i = in.GetCount() == 1 ? 0 : -1;
+	if (i < 0)
+		Panic(Format("CoreIO: input %d has no source for key %d (%d connected)", input_no, key, in.GetCount()));
+	return in[i];
+}
+
 ConstBuffer& CoreIO::GetInputBuffer(int input, int sym, int tf, int buffer) const {
-	Output* out = inputs[input].Get(HashSymTf(sym, tf)).output;
+	ASSERT(input >= 0 && input < inputs.GetCount());
+	const Source& src = ResolveInputSource(inputs[input], HashSymTf(sym, tf), input);
+	Output* out = src.output;
+	if (!out)
+		Panic(Format("CoreIO::GetInputBuffer: source on input %d has no output", input));
 	if (buffer < 0) buffer += out->buffers.GetCount();
 	return SafetyBuffer(out->buffers[buffer]);
 }
 
 ConstLabelSignal& CoreIO::GetInputLabel(int input, int sym, int tf, int buf) const {
-	return inputs[input].Get(HashSymTf(sym, tf)).core->labels[0].buffers[buf];
+	return ResolveInputSource(inputs[input], HashSymTf(sym, tf), input).core->labels[0].buffers[buf];
 }
 
 CoreIO* CoreIO::GetInputCore(int input, int sym, int tf) const {
-	return inputs[input].Get(HashSymTf(sym, tf)).core;
+	return ResolveInputSource(inputs[input], HashSymTf(sym, tf), input).core;
 }
 
 CoreIO* CoreIO::GetInputCore(int input) const {
-	return inputs[input].Get(HashSymTf(this->sym_id, this->tf_id)).core;
+	return ResolveInputSource(inputs[input], HashSymTf(this->sym_id, this->tf_id), input).core;
 }
 
 const CoreIO& CoreIO::GetInput(int input, int sym, int tf) const {
-	return *inputs[input].Get(HashSymTf(sym, tf)).core;
+	return *ResolveInputSource(inputs[input], HashSymTf(sym, tf), input).core;
 }
 
 String CoreIO::GetCacheDirectory() {

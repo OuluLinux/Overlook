@@ -81,6 +81,7 @@ class DataBridge : public Core {
 	
 protected:
 	friend class CommonForce;
+	friend class Core; // Core::SetPoint stamps the broker point after LoadCache
 	
 	VectorMap<int,int> median_max_map, median_min_map;
 	VectorMap<int,int> symbols;

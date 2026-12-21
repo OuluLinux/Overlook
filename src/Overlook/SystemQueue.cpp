@@ -383,6 +383,16 @@ void System::CreateCore(CoreItem& ci) {
 	// Initialize
 	c.InitAll();
 	c.LoadCache();
+
+	// Symbol.point wiring: DataBridge persists point via Mem(point), so caches
+	// written before this wiring restore the wrong 0.01 default. Re-stamp from
+	// the broker symbol table -- the same source Utils/Indicators use for their
+	// point lookups -- after the cache load so the fresh value wins and gets
+	// re-persisted on the next StoreCache. If the table is not up yet (no
+	// terminal connection, no snapshot), keep whatever value the core carries.
+	if (ci.sym >= 0 && ci.sym < GetMetaTrader().GetSymbolCount())
+		c.SetPoint(GetMetaTrader().GetSymbol(ci.sym).point);
+
 	c.AllowJobs();
 	c.Ready();
 }

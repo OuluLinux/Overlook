@@ -66,6 +66,17 @@ Core& Core::Set(String key, Value value) {
 	return *this;
 }
 
+void Core::SetPoint(double d) {
+	// The tick-size member lives on DataBridge only; every other factory is a
+	// no-op here. Wired 2026-12-21: System::CreateCore stamps this from the
+	// broker symbol table right after LoadCache, because point is serialized
+	// (Mem(point)) and pre-wiring caches would otherwise restore the wrong
+	// 0.01 default forever -- spread/stops computed ~1000x too wide for
+	// 5-digit EURUSD-style pairs.
+	if (DataBridge* db = dynamic_cast<DataBridge*>(this))
+		db->point = d;
+}
+
 void Core::ClearContent() {
 	bars = 0;
 	counted = 0;

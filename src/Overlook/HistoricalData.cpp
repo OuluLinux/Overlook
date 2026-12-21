@@ -237,21 +237,31 @@ void HistoricalDataImport::ExportToCache() {
 		int tick_idx = 0;
 		double last_o = 0, last_l = 0, last_h = 0, last_v = 0;
 		bool first = true;
-		
+
 		for (int j = 0; j < master_timeline.GetCount(); j++) {
 			Time t = master_timeline[j];
 			bool is_new = false;
-			
-			if (tick_idx < sd.ticks.GetCount() && sd.ticks[tick_idx].t == t) {
-				const Tick& tick = sd.ticks[tick_idx];
+
+			// Sweep-consume instead of strict equality marching: histdata CSVs
+			// occasionally carry a spliced duplicate/out-of-order minute block
+			// (one bad row on 2019-10-27 desynced the old pointer march and
+			// silently dropped ~1.78M ticks, forward-filling 2.3M bars with a
+			// stale clone). Every tick with time <= t updates the carried
+			// values -- an exact match additionally flags the bar as real.
+			// Since the master timeline is the union of all ticks and sorted,
+			// this consumes the full tick stream regardless of local ordering
+			// glitches; duplicates resolve last-one-wins.
+			while (tick_idx < sd.ticks.GetCount() && sd.ticks[tick_idx].t <= t) {
+				const Tick& tick = sd.ticks[tick_idx++];
 				last_o = tick.o;
 				last_l = tick.l;
 				last_h = tick.h;
 				last_v = tick.v;
-				tick_idx++;
-				is_new = true;
-				first = false;
+				if (tick.t == t)
+					is_new = true;
 			}
+			if (is_new)
+				first = false;
 			
 			if (first) {
 				// Search forward for the first available data
@@ -274,6 +284,16 @@ void HistoricalDataImport::ExportToCache() {
 			if (j % 2000000 == 0)
 				ReportLn("  filling " + sd.name + " row " + IntStr(j) + "/" + IntStr(master_timeline.GetCount()));
 		}
+
+		// Audit: the master timeline is the union of every symbol's ticks, so a
+		// healthy sweep must have consumed the entire tick stream by the final
+		// row. A shortfall means residual ordering damage -- surface it loudly
+		// instead of silently forward-filling a frozen tail again.
+		if (tick_idx != sd.ticks.GetCount())
+			ReportLn("  WARNING " + sd.name + ": tick-march consumed " + IntStr(tick_idx)
+			         + "/" + IntStr(sd.ticks.GetCount()) + " -- source rows out of coverage!");
+		else
+			ReportLn("  tick-march OK " + sd.name + ": " + IntStr(tick_idx) + "/" + IntStr(sd.ticks.GetCount()) + " consumed");
 
 		ReportLn("  storing cache " + sd.name + "...");
 		db->StoreCache();

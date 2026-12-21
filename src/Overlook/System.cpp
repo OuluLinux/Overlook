@@ -44,23 +44,70 @@ System::~System() {
 	nndata.Clear();
 }
 
+namespace {
+
+// Broker-state persistence for offline -import runs. The snapshot carries
+// everything the engine needs locally from the terminal -- the symbol
+// universe (spelled as the server spells it), the timeframe list and the
+// account fields -- serialized through the existing Brokerage format, so
+// there is no second cache format to keep in sync.
+const char *MT_SNAPSHOT_FILE = "mt_snapshot.bin";
+
+void StoreMtSnapshot(MetaTrader& mt) {
+	String path = GetOverlookFile(MT_SNAPSHOT_FILE);
+	FileOut out(path);
+	if (!out.IsOpen()) {
+		LOG("System: cannot save broker snapshot");
+		return;
+	}
+	// Serialize the Brokerage base explicitly: MetaTrader::Serialize hides
+	// (not chains) it and would store only addr/port.
+	out % static_cast<Brokerage&>(mt);
+	LOG("System: broker snapshot saved (" << mt.GetSymbolCount() << " symbols)");
+}
+
+bool RestoreMtSnapshot(MetaTrader& mt) {
+	String file = GetOverlookFile(MT_SNAPSHOT_FILE);
+	if (!FileExists(file))
+		return false;
+	FileIn in(file);
+	if (!in.IsOpen())
+		return false;
+	in % static_cast<Brokerage&>(mt);
+	// A snapshot without symbols cannot serve the import; treat it as absent.
+	return mt.GetSymbolCount() > 0;
+}
+
+} // anonymous namespace
+
 void System::Init() {
 
 	MetaTrader& mt = GetMetaTrader();
-	if (!Config::import_data) {
-		try {
-			bool connected = mt.Init(Config::arg_addr, Config::arg_port);
-			ASSERTUSER_(!connected, "Can't connect to MT4. Is MT4Connection script activated in MT4?");
+	try {
+		// NB: MetaTrader::Init returns !init_success -- NON-ZERO means the
+		// connection FAILED, zero means success. Hence the misleading name.
+		bool connect_failed = mt.Init(Config::arg_addr, Config::arg_port);
+		if (!connect_failed) {
+			// Persist the broker state so a later -import run can work with
+			// the MT4 terminal down.
+			StoreMtSnapshot(mt);
 		}
-		catch (UserExc e) {
-			throw e;
+		else if (Config::import_data && RestoreMtSnapshot(mt)) {
+			// Offline import fallback: the snapshot supplies the symbol
+			// universe, so caches can be built without a live terminal.
+			LOG("System: MT4 unreachable -- restored broker snapshot for offline import");
 		}
-		catch (Exc e) {
-			throw e;
-		}
-		catch (...) {
-			ASSERTUSER_(false, "Unknown error with MT4 connection.");
-		}
+		else
+			ASSERTUSER_(false, "Can't connect to MT4. Is MT4Connection script activated in MT4?");
+	}
+	catch (UserExc e) {
+		throw e;
+	}
+	catch (Exc e) {
+		throw e;
+	}
+	catch (...) {
+		ASSERTUSER_(false, "Unknown error with MT4 connection.");
 	}
 	
 	
@@ -86,9 +133,22 @@ void System::Init() {
 	#ifdef flagGUITASK
 	jobs_tc.Set(10, THISBACK(PostProcessJobs));
 	#else
-	jobs_running = true;
-	jobs_stopped = false;
-	Thread::Start(THISBACK(ProcessJobs));
+	// CLI -import runs must NOT start the background job threads: they process
+	// job cores concurrently with ExportToCache's CreateSingle/Process calls on
+	// the shared data[sym][tf][factory] structures (whose ConnectCore/CreateCore
+	// paths run outside core_queue_lock), which corrupts those vectors -- seen
+	// as Vcont.h bounds asserts in debug and raw access violations in release.
+	if (!Config::import_data) {
+		jobs_running = true;
+		jobs_stopped = false;
+		Thread::Start(THISBACK(ProcessJobs));
+	}
+	else {
+		// Keep the stop-wait in StopJobs() from blocking forever on a thread
+		// that never started; jobs_stopped=true means "already idle".
+		jobs_running = false;
+		jobs_stopped = true;
+	}
 	#endif
 	
 }

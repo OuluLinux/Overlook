@@ -388,52 +388,63 @@ void System::CreateCore(CoreItem& ci) {
 }
 
 Core* System::CreateSingle(int factory, int sym, int tf) {
-	
+	// Checkpoints are _DEBUG-gated (LOG compiles away in release): they exist
+	// because this path crashed with vector-bounds corruption during -import
+	// runs, and the next failure must localize itself without new instrumentation.
+	LOG("CreateSingle: enter factory=" << factory << " sym=" << sym << " tf=" << tf);
+
 	// Enable factory
 	Vector<FactoryDeclaration> path;
 	path.Add().Set(factory);
-	
+
 	// Enable symbol
 	ASSERT(sym >= 0 && sym < symbols.GetCount());
 	Index<int> sym_ids;
 	sym_ids.Add(sym);
-	
+
 	// Enable timeframe
 	ASSERT(tf >= 0 && tf < periods.GetCount());
-	
+
 	// Get working queue
 	Vector<Ptr<CoreItem> > ci_queue;
 	GetCoreQueue(path, ci_queue, tf, sym_ids);
-	
+	LOG("CreateSingle: queue built n=" << ci_queue.GetCount());
+
 	// Process job-queue
 	for(int i = 0; i < ci_queue.GetCount(); i++) {
 		WhenProgress(i, ci_queue.GetCount());
+		LOG("CreateSingle: processing item " << i << "/" << ci_queue.GetCount());
 		Process(*ci_queue[i], true);
 	}
-	
+	LOG("CreateSingle: done");
+
 	return &*ci_queue.Top()->core;
 }
 
 void System::Process(CoreItem& ci, bool store_cache, bool store_cache_if_init) {
-	
 	// Load dependencies to the scope
-	if (ci.core.IsEmpty())
+	if (ci.core.IsEmpty()) {
+		LOG("Process: creating core factory=" << ci.factory << " sym=" << ci.sym << " tf=" << ci.tf);
 		CreateCore(ci);
-	
+	}
+
 	if (store_cache_if_init) {
 		if (ci.core->GetBufferCount())
 			store_cache = ci.core->GetBuffer(0).GetCount() == 0;
 		else if (ci.core->GetLabelCount())
 			store_cache = ci.core->GetLabelBuffer(0, 0).signal.GetCount() == 0;
 	}
-	
+
 	// Process core-object
+	LOG("Process: refreshing core");
 	ci.core->Refresh();
-	
+
 	// Store cache file
-	if (store_cache)
+	if (store_cache) {
+		LOG("Process: storing cache");
 		ci.core->StoreCache();
-	
+	}
+
 }
 
 #ifdef flagGUITASK

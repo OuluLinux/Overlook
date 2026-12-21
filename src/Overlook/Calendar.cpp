@@ -157,12 +157,20 @@ CalendarCommon::CalendarCommon() {
 void CalendarCommon::Init() {
 	LoadThis();
 
-	if (events.GetCount() == 0) {
+	if (events.GetCount() == 0 && !Config::import_data) {
 		// The month-by-month history download used to run synchronously here and
 		// blocked System::Init behind the loader splash whenever forexfactory.com
 		// was unreachable (~238 monthly fetches x timeout each). Run it on a
 		// background thread instead. Flags are set before the thread starts so
 		// Start() (which skips while history_running) can never race it.
+		//
+		// CLI -import runs skip it altogether: batch imports have no use for
+		// economic-calendar events, and the lingering thread would otherwise be
+		// joined by main's Thread::ShutdownThreads() -- stretching a finished
+		// import out by the full crawl (months x network timeouts) whenever the
+		// calendar source is unreachable. Note: the 5-consecutive-failure bailout
+		// above cannot rescue that case either, because parse-failed months keep
+		// errorcode == 0 and reset the counter.
 		history_running = true;
 		initial_update = true;
 		Thread::Start([this] {

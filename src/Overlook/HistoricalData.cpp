@@ -3,25 +3,58 @@
 
 namespace Overlook {
 
+namespace {
+
+// Audit trail for -import runs. GUI-subsystem builds have no console, so
+// Cout()/LOG() vanish; every step therefore lands in tmp/import-report.txt
+// next to mt_snapshot.bin, flushed (Flush) line-by-line so even a crash
+// leaves the last progress marker behind. Set once by Import(), read via
+// ReportLn() everywhere else in this file.
+FileOut *g_import_report = nullptr;
+
+void ReportLn(const String& line) {
+	if (g_import_report && g_import_report->IsOpen()) {
+		*g_import_report << line << "\n";
+		g_import_report->Flush();
+	}
+}
+
+} // anonymous namespace
+
 void HistoricalDataImport::Import() {
 	String data_dir = AppendFileName(GetCurrentDirectory(), "data");
+	g_import_report = new FileOut(GetOverlookFile("import-report.txt"));
+	ReportLn("IMPORT START data_dir=" + data_dir);
+
+	int folders = 0, zips = 0;
 	FindFile ff(AppendFileName(data_dir, "*"));
 	while (ff) {
 		if (ff.IsFolder()) {
+			folders++;
 			String sym_name = ff.GetName();
 			String sym_dir = ff.GetPath();
-			
+
 			FindFile fzip(AppendFileName(sym_dir, "*.zip"));
 			while (fzip) {
+				zips++;
 				ProcessZip(fzip.GetPath());
 				fzip.Next();
 			}
+			ReportLn("FOLDER " + sym_name + ": processed so far zips=" + IntStr(zips));
 		}
 		ff.Next();
 	}
-	
+	ReportLn("IMPORT SCAN DONE folders=" + IntStr(folders) + " zips=" + IntStr(zips)
+	         + " pairs_parsed=" + IntStr(all_data.GetCount()));
+
 	BuildMasterTimeline();
 	ExportToCache();
+
+	ReportLn("IMPORT FINISHED");
+	if (g_import_report && g_import_report->IsOpen())
+		g_import_report->Close();
+	delete g_import_report;
+	g_import_report = nullptr;
 }
 
 void HistoricalDataImport::ProcessZip(String path) {
@@ -38,6 +71,11 @@ void HistoricalDataImport::ProcessZip(String path) {
 			int first_underscore = sym_name.Find('_', 0);
 			int second_underscore = sym_name.Find('_', first_underscore + 1);
 			int third_underscore = sym_name.Find('_', second_underscore + 1);
+			if (first_underscore == -1 || second_underscore == -1 || third_underscore == -1) {
+				ReportLn("  ZIP ENTRY UNPARSABLE NAME " + sym_name + " -- skipped");
+				unzip.Skip();
+				continue;
+			}
 			String sym = sym_name.Mid(second_underscore + 1, third_underscore - second_underscore - 1);
 			
 			SymbolData* sd = nullptr;
@@ -51,7 +89,8 @@ void HistoricalDataImport::ProcessZip(String path) {
 				sd = &all_data.Add();
 				sd->name = sym;
 			}
-			
+			int ticks_before = sd->ticks.GetCount();
+
 			StringStream ss(content);
 			while (!ss.IsEof()) {
 				String line = ss.GetLine();
@@ -100,6 +139,9 @@ void HistoricalDataImport::ProcessZip(String path) {
 				t.c = c;
 				t.v = v;
 			}
+			ReportLn("  CSV " + filename + " -> " + sym + " ticks+="
+			         + IntStr(sd->ticks.GetCount() - ticks_before)
+			         + " total=" + IntStr(sd->ticks.GetCount()));
 		}
 		unzip.Skip();
 	}
@@ -120,23 +162,62 @@ void HistoricalDataImport::BuildMasterTimeline() {
 	for (const auto& t : sorted_timeline) {
 		master_timeline.Add(t);
 	}
+	ReportLn("TIMELINE BUILT entries=" + IntStr(master_timeline.GetCount()));
 }
+
+namespace {
+
+// Zip pairs carry bare names (EURUSD); brokers spell the same series with
+// their own suffixes (e.g. EURUSD_i). The bar content is identical, so join
+// on the six-char base among forex symbols, preferring the shortest name
+// (closest to the bare pair). Returns the symbol index, or -1 when the
+// server does not carry the pair -- a cache written under a name no GUI run
+// will ever look up is worse than no cache at all.
+int MapPairToSymbol(const String& pair) {
+	System& sys = GetSystem();
+	int exact = sys.FindSymbol(pair);
+	if (exact != -1)
+		return exact;
+	MetaTrader& mt = GetMetaTrader();
+	int best = -1;
+	for (int i = 0; i < mt.GetSymbolCount(); i++) {
+		const Symbol& s = mt.GetSymbol(i);
+		if (!s.IsForex() || s.name.Left(6) != pair)
+			continue;
+		if (best == -1 || s.name.GetLength() < mt.GetSymbol(best).name.GetLength())
+			best = i;
+	}
+	return best;
+}
+
+} // anonymous namespace
 
 void HistoricalDataImport::ExportToCache() {
 	System& sys = GetSystem();
-	
+	int mapped = 0, skipped = 0;
+	ReportLn("EXPORT START pairs=" + IntStr(all_data.GetCount()));
+
+	try {
 	for (int i = 0; i < all_data.GetCount(); i++) {
 		const SymbolData& sd = all_data[i];
-		int sym_id = sys.FindSymbol(sd.name);
+		ReportLn(sd.name + " ticks=" + IntStr(sd.ticks.GetCount()));
+		int sym_id = MapPairToSymbol(sd.name);
 		if (sym_id == -1) {
-			// Try adding it if it's an allowed symbol
-			sys.AddSymbol(sd.name);
-			sym_id = sys.FindSymbol(sd.name);
+			Cout() << "Import: " << sd.name << " has no counterpart on the server, skipping\n";
+			ReportLn("  SKIPPED: no server counterpart");
+			skipped++;
+			continue;
 		}
-		
+		mapped++;
+
 		// Create a DataBridge core for this symbol at M1 (tf=0)
+		ReportLn("  calling CreateSingle(sym_id=" + IntStr(sym_id) + ")");
 		Core* db = sys.CreateSingle(0, sym_id, 0);
-		if (!db) continue;
+		if (!db) {
+			ReportLn("  FAILED: CreateSingle returned null for sym_id=" + IntStr(sym_id));
+			continue;
+		}
+		ReportLn("  core created: sym_id=" + IntStr(sym_id));
 		
 		Output& out = db->GetOutput(0);
 		Buffer& open_buf = out.buffers[0];
@@ -189,10 +270,28 @@ void HistoricalDataImport::ExportToCache() {
 			vol_buf.Set(j, last_v);
 			time_buf.Set(j, t.Get() - Time(1970, 1, 1).Get());
 			new_buf.Set(j, is_new ? 1.0 : 0.0);
+
+			if (j % 2000000 == 0)
+				ReportLn("  filling " + sd.name + " row " + IntStr(j) + "/" + IntStr(master_timeline.GetCount()));
 		}
-		
+
+		ReportLn("  storing cache " + sd.name + "...");
 		db->StoreCache();
+		ReportLn("  CACHE STORED " + sd.name + " sym_id=" + IntStr(sym_id)
+		         + " rows=" + IntStr(master_timeline.GetCount()));
 	}
+	} // end try
+	catch (...) {
+		// Release builds strip exception typeinfo; the report line is the only
+		// trace. Swallowed so Deinit()/ShutdownThreads() still run and the
+		// process exits cleanly -- the audit file records the failure instead.
+		ReportLn("EXPORT EXCEPTION caught -- aborting export loop");
+	}
+
+	Cout() << "Import: cache export done -- mapped=" << mapped << " skipped=" << skipped << "\n";
+	LOG("Import: cache export done mapped=" << mapped << " skipped=" << skipped);
+	ReportLn("SUMMARY mapped=" + IntStr(mapped) + " skipped=" + IntStr(skipped)
+	         + " symbols_in_zip=" + IntStr(all_data.GetCount()));
 }
 
 // ---------------------------------------------------------------------------

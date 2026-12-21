@@ -82,8 +82,15 @@ void DataBridgeCommon::Init() {
 	ASSERTEXC_(mt.GetSymbolCount() > 0, "MetaTrader must be initialized before DataBridge.");
 	
 	try {
-		connected = mt.AccountNumber();
-		account_server = mt.AccountServer();
+		if (!Config::import_data) {
+			// Account RPCs require a live terminal. Offline import works off
+			// the restored broker snapshot instead; neither field feeds cache
+			// building (account_server only names the remote-history path).
+			connected = mt.AccountNumber();
+			account_server = mt.AccountServer();
+		}
+		else
+			connected = false;
 		sym_count = mt.GetSymbolCount();
 		
 		tfs.Clear();

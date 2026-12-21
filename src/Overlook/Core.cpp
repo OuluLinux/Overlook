@@ -218,7 +218,14 @@ void Core::Refresh() {
 	
 	// Some indicators might want to set the size by themselves
 	if (!skip_setcount) {
-		int input_count = GetInputBuffer(0,0).GetCount();
+		// Size-from-input requires a CONNECTED source on input 0. A declared
+		// input with zero sources (e.g. the DataBridge M1 core of a normal
+		// symbol, whose FilterFunction connects nothing under
+		// REFRESH_FROM_FASTER) made GetInputBuffer dereference a default-
+		// constructed, null-output Source -- Vcont bounds assert in debug,
+		// raw access violation in release, inside every -import export.
+		// Nothing connected == nothing to size from; bail like an empty input.
+		int input_count = (inputs.GetCount() && inputs[0].GetCount()) ? GetInputBuffer(0,0).GetCount() : 0;
 		if (input_count == 0) {
 			refresh_lock.Leave();
 			return;

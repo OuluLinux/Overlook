@@ -29,6 +29,11 @@ namespace {
 	bool FloorBucket(const Time& t, int mins, Time& out);
 }
 
+// TEMP(diag): shutdown-hang localization marker (see header note).
+HistoricalDataImport::~HistoricalDataImport() {
+	ReleaseLog("CKPT exit: ~HistoricalDataImport entered");
+}
+
 void HistoricalDataImport::Import() {
 	String data_dir = AppendFileName(GetCurrentDirectory(), "data");
 	g_import_report = new FileOut(GetOverlookFile("import-report.txt"));

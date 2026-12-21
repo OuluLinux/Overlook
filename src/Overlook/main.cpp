@@ -80,6 +80,10 @@ struct LoaderWindow : public TopWindow {
 	}
 	
 	void Close0() {Close();}
+
+	// TEMP(diag): shutdown-hang localization -- proves whether the CLI-mode
+	// exit passes through TopWindow destruction before idling.
+	~LoaderWindow() {ReleaseLog("CKPT exit: ~LoaderWindow entered");}
 };
 
 void GenerateNets() {
@@ -373,6 +377,9 @@ GUI_APP_MAIN {
 		if (loader.fail) return;
 		
 		if (Config::import_data) {
+			// TEMP(diag): shutdown-hang localization checkpoints -- release.log
+			// records how far the exit sequence gets before the process idles.
+			ReleaseLog("CKPT import: entering -import branch");
 			// -internetdata 1 refreshes data/<SYMBOL>/*.zip from histdata.com
 			// before the import consumes them (resume-safe: existing zips skip).
 			if (Config::use_internet_m1_data) {
@@ -380,14 +387,29 @@ GUI_APP_MAIN {
 				dl.SetFilter(dl_symbols);
 				dl.DownloadAll();
 			}
+			ReleaseLog("CKPT import: calling Import()");
 			HistoricalDataImport hdi;
 			hdi.Import();
+			ReleaseLog("CKPT import: Import() returned");
 			// CLI modes must shut subsystems down explicitly: returning from
 			// GUI_APP_MAIN without Deinit leaves System's job threads running
 			// and the process hangs in at-exit thread joins.
+			ReleaseLog("CKPT import: calling Deinit()");
 			GetSystem().Deinit();
+			ReleaseLog("CKPT import: Deinit() done");
+			ReleaseLog("CKPT import: calling ShutdownThreads()");
 			Thread::ShutdownThreads();
-			return;
+			// Forced exit instead of `return`: at full 21-pair scale the
+			// post-main runtime-teardown zone (remaining static destructors /
+			// DllMain detaches -- everything BEFORE this point completed,
+			// verified via the CKPT markers in tmp\release.log on 2026-12-21)
+			// blocks indefinitely with zero CPU, while small runs tear down
+			// fine. By here every byte is persisted and reload-verified, the
+			// import report is closed, and all threads are joined, so letting
+			// the OS reclaim the process skips teardown this batch run does
+			// not need. Root cause of the teardown stall stays open.
+			ReleaseLog("CKPT import: ShutdownThreads() done -- forcing ExitProcess(0)");
+			ExitProcess(0);
 		}
 
 		// Phase P3: overlay MT4 terminal .hst M1 history onto the imported

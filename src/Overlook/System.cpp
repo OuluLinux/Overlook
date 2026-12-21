@@ -39,9 +39,15 @@ System::System() {
 }
 
 System::~System() {
+	// TEMP(diag): shutdown-hang localization -- System is a Single<> Meyers
+	// singleton destroyed AFTER main returns; bracket each phase so a stall
+	// here shows up as a missing checkpoint in tmp\release.log.
+	ReleaseLog("CKPT exit: ~System entered");
 	StopJobs();
+	ReleaseLog("CKPT exit: ~System StopJobs done, clearing data");
 	data.Clear();
 	nndata.Clear();
+	ReleaseLog("CKPT exit: ~System done");
 }
 
 namespace {

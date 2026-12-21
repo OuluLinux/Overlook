@@ -7,6 +7,12 @@ enum {GRAPH_PRICE_NONE, GRAPH_PRICE_BAR, GRAPH_PRICE_CANDLESTICKS, GRAPH_PRICE_L
 
 class Chart;
 
+// TEMP(diag): headless chart-render diagnostics (-diag in main.cpp).
+// PaintCandlesticks appends every painted candle body rect here while
+// g_diag_capture is set; the diag run writes them to its output file.
+extern Vector<Rect> g_diag_candle_rects;
+extern bool g_diag_capture;
+
 
 // Class for different visual settings of a graph
 class GraphSettings : public Moveable<GraphSettings> {
@@ -97,7 +103,12 @@ public:
     void PaintCandlesticks(Draw& W, Core& values);
 	void PostRefresh() {PostCallback(THISBACK(GraphCtrlRefresh));}
 	void GraphCtrlRefresh() {Refresh();}
-	void AddSource(Ptr<CoreIO> src) {this->src.Add(src);}
+	void AddSource(Ptr<CoreIO> new_src) {
+		this->src.Add(new_src);
+		// TEMP(graph-empty): trace which cores get wired into each graph pane
+		if (new_src)
+			LOG("TEMP(addsource) factory=" << new_src->GetFactory() << " sym=" << new_src->GetSymbol() << " tf=" << new_src->GetTimeframe() << " outputs=" << new_src->GetOutputCount() << " buffers=" << new_src->GetBufferCount());
+	}
 	void SetRightOffset(bool b=true) {right_offset = b;}
 	virtual void Paint(Draw& w);
 	virtual bool Key(dword key, int count);
@@ -114,6 +125,12 @@ public:
 	bool IsTimeValueToolShown() const {return show_timevalue_tool;}
 	
 	void Seek(int pos);
+
+	// TEMP(diag): paint-geometry exposure for headless rect export
+	int DbgScreenCount() const {return count;}
+	int DbgShift() const {return shift;}
+	double DbgHi() const {return hi;}
+	double DbgLo() const {return lo;}
 	
 	Callback2<Point, GraphCtrl*> WhenMouseMove;
 	Callback1<bool> WhenTimeValueTool;

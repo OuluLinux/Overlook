@@ -57,14 +57,24 @@ void Chart::RefreshCore() {
 			Swap(work_queue, this->work_queue);
 		}
 		RefreshCoreData(true);
-		
-		if (work_queue.IsEmpty() || !work_queue.Top()->core) {work_queue.Clear(); refresh_lock.Leave(); return;}
-		
+
+		// TEMP(graph-empty): trace what the queue produced for this chart
+		if (work_queue.IsEmpty() || !work_queue.Top()->core) {
+			LOG("TEMP(chart) RefreshCore: EMPTY work queue -- nothing to draw (sym=" << symbol << " tf=" << tf << " factory=" << decl.factory << ")");
+			work_queue.Clear(); refresh_lock.Leave(); return;
+		}
+
 		core = work_queue.Top();
 		bardata = 0;
-		
+
 		title = sys.GetSymbol(symbol) + ", " + sys.GetPeriodString(tf);
 		Title(title);
+
+		// TEMP(graph-empty): data volume of the resolved core chain
+		LOG("TEMP(chart) RefreshCore: queue=" << work_queue.GetCount() << " sym=" << symbol << " tf=" << tf << " factory=" << decl.factory);
+		LOG("TEMP(chart)   top core: factory=" << core->core->GetFactory() << " bars=" << core->core->GetBars() << " outputs=" << core->core->GetOutputCount() << " buffers=" << core->core->GetBufferCount());
+		for(int q = 0; q < work_queue.GetCount(); q++)
+			LOG("TEMP(chart)   queue[" << q << "]: factory=" << work_queue[q]->core->GetFactory() << " sym=" << work_queue[q]->core->GetSymbol() << " tf=" << work_queue[q]->core->GetTimeframe() << " bars=" << work_queue[q]->core->GetBars());
 		
 		PostCallback(THISBACK(SetGraph));
 		PostCallback(THISBACK(Data));
@@ -154,6 +164,8 @@ void Chart::SetGraph() {
 		GraphCtrl& main = AddGraph(bardata);
 	} else {
 		bardata = c.GetDataBridge();
+		// TEMP(graph-empty): record the DataBridge resolution before the ASSERT can fire
+		LOG("TEMP(chart) SetGraph: indicator core factory=" << c.GetFactory() << " bars=" << c.GetBars() << " -> bardata=" << (void*)bardata << " separate_window=" << c.IsCoreSeparateWindow());
 		ASSERT(bardata);
 		GraphCtrl& main = AddGraph(bardata);
 		bool separate_window = c.IsCoreSeparateWindow();

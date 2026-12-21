@@ -387,7 +387,7 @@ void System::CreateCore(CoreItem& ci) {
 	c.Ready();
 }
 
-Core* System::CreateSingle(int factory, int sym, int tf) {
+Core* System::CreateSingle(int factory, int sym, int tf, bool store_cache) {
 	// Checkpoints are _DEBUG-gated (LOG compiles away in release): they exist
 	// because this path crashed with vector-bounds corruption during -import
 	// runs, and the next failure must localize itself without new instrumentation.
@@ -414,7 +414,7 @@ Core* System::CreateSingle(int factory, int sym, int tf) {
 	for(int i = 0; i < ci_queue.GetCount(); i++) {
 		WhenProgress(i, ci_queue.GetCount());
 		LOG("CreateSingle: processing item " << i << "/" << ci_queue.GetCount());
-		Process(*ci_queue[i], true);
+		Process(*ci_queue[i], store_cache, store_cache);
 	}
 	LOG("CreateSingle: done");
 

@@ -10,6 +10,10 @@ static int grid = 40;
 static int fonth = 8;
 static Font gridfont = Arial(fonth);
 
+// TEMP(diag): headless rect export target (see -diag in main.cpp)
+Vector<Rect> g_diag_candle_rects;
+bool g_diag_capture = false;
+
 
 // Temporary
 #define DATAUP Color(56, 212, 150)
@@ -70,7 +74,7 @@ void GraphCtrl::GetDataRange(Core& cont, int buffer) {
     
     if (cont.GetBuffer(buffer).IsEmpty()) {
         // TEMP(graph-empty)
-        LOG("TEMP(range) buf=" << buffer << " EMPTY -- nothing to scale");
+        ReleaseLog(Format("TEMP(range) sym=%d tf=%d buf=%d EMPTY -- nothing to scale", sym, tf, buffer));
         return;
     }
     
@@ -235,7 +239,7 @@ void GraphCtrl::Paint(Draw& draw) {
 	w.DrawText(5,5, graph_label, StdFont(10), GrayColor());
 
 	// TEMP(graph-empty): per-paint summary -- data vs drawing verdict
-	LOG("TEMP(paint) id=" << id << " chartSym=" << chart->GetSymbol() << " chartTf=" << chart->GetTf() << " srcs=" << src.GetCount() << " data_count=" << data_count << " screen=" << real_screen_count << " count=" << count << " shift=" << shift << " hi=" << hi << " lo=" << lo << " candlestick_bd=" << (bd_src != NULL) << " label=" << graph_label);
+	ReleaseLog(Format("TEMP(paint) id=%d chartSym=%d chartTf=%d srcs=%d data_count=%d screen=%d count=%d shift=%d hi=%.5f lo=%.5f candlestick_bd=%d label=%s", id, chart->GetSymbol(), chart->GetTf(), src.GetCount(), data_count, real_screen_count, count, shift, hi, lo, bd_src != NULL, graph_label));
 	
     if (show_timevalue_tool && bd_src) {
         w.DrawLine(latest_mouse_move_pt.x, 0, latest_mouse_move_pt.x, sz.cy, 1, Black());
@@ -421,11 +425,11 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
 
 	// TEMP(graph-empty): candlestick geometry inputs
 	int temp_drawn = 0;
-	LOG("TEMP(candles) sym=" << sym << " tf=" << tf << " barcount=" << c << " count=" << count << " shift=" << shift << " hi=" << hi << " lo=" << lo << " diff=" << diff << " h=" << h << " div=" << div);
+	ReleaseLog(Format("TEMP(candles) sym=%d tf=%d barcount=%d count=%d shift=%d hi=%.5f lo=%.5f diff=%.5f h=%d div=%d", sym, tf, c, count, shift, hi, lo, diff, h, div));
 	if (c > 0) {
 		// TEMP(graph-empty): raw values of the newest bar -- proves what the draw path actually reads
 		int tp = c - 1;
-		LOG("TEMP(candles) latest idx=" << tp << " open=" << values.GetBufferValue(0, tp) << " low=" << values.GetBufferValue(1, tp) << " high=" << values.GetBufferValue(2, tp));
+		ReleaseLog(Format("TEMP(candles) latest idx=%d open=%.5f low=%.5f high=%.5f", tp, values.GetBufferValue(0, tp), values.GetBufferValue(1, tp), values.GetBufferValue(2, tp)));
 	}
 
 	for(int i = 0; i < count; i++) {
@@ -447,6 +451,15 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
         H = (1 - (high  - lo) / diff) * h;
         L = (1 - (low   - lo) / diff) * h;
         C = (1 - (close - lo) / diff) * h;
+
+        if (g_diag_capture) {
+            // TEMP(diag): candle body bounding rect in virtual-window pixels.
+            // NOTE: this U++ tree's Rect ctor is (left, top, right, bottom).
+            double btop = Upp::min(y + O, y + C);
+            double bbot = Upp::max(y + O, y + C);
+            int bx = x + i * div + f;
+            g_diag_candle_rects.Add(Rect(bx, (int)btop, bx + div - 2 * f, (int)bbot));
+        }
 		
 		P <<
 			Point((int)(x+i*div+f),		(int)(y+O)) <<
@@ -471,7 +484,7 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
     DrawBorder(W);
 
     // TEMP(graph-empty)
-    LOG("TEMP(candles) drew=" << temp_drawn << " of screen_count=" << count);
+    ReleaseLog(Format("TEMP(candles) drew=%d of screen_count=%d", temp_drawn, count));
     
     // Draw indicator about window range in total data range
 	int shift_x  = c ? (c - shift - count) * w / c : 0;

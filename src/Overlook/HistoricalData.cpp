@@ -437,6 +437,11 @@ void HistoricalDataImport::ExportToCache() {
 		else
 			ReportLn("  tick-march OK " + sd.name + ": " + IntStr(tick_idx) + "/" + IntStr(sd.ticks.GetCount()) + " consumed");
 
+		// The fill above re-sized the buffers to the master timeline directly;
+		// keep the stored bar accounting truthful (a stale faster-TF count from
+		// the input-driven Refresh would be serialized into core.bin and later
+		// mislead every GetBars() consumer).
+		db->SetBarAccounting(master_timeline.GetCount());
 		ReportLn("  storing cache " + sd.name + "...");
 		db->StoreCache();
 		ReportLn("  CACHE STORED " + sd.name + " sym_id=" + IntStr(sym_id)
@@ -547,6 +552,10 @@ void HistoricalDataImport::ExportToCache() {
 					ReportLn("  bucket-march OK " + sd.name + " tf=" + IntStr(tfi) + ": "
 					         + IntStr(bi) + "/" + IntStr(bars.GetCount()) + " consumed");
 
+				// Same truthfulness rule as the M1 phase: buffers were reset to
+				// this TF's grid (n), so the header must not carry the stale
+				// faster-TF count stamped by the pre-fill Refresh stretch.
+				db->SetBarAccounting(n);
 				db->StoreCache();
 				ReportLn("  TF CACHE STORED " + sd.name + " tf=" + IntStr(tfi)
 				         + " (" + sys.GetPeriodString(tfi) + ") sym_id=" + IntStr(sym_ids[i])

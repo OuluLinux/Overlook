@@ -91,9 +91,149 @@ void GenerateNets() {
 			s << ".Set(\"" << CommonSpreads().GetKey(j) << "\" + postfix, " << (b ? "-1" : "+1") << ")";
 		}
 		s << ";";
-		
+
 		LOG(s);
 	}
+}
+
+// TEMP(diag): case-insensitive ASCII upper for symbol/period name matching
+static String DiagUpper(String s) {
+	String r;
+	for (int i = 0; i < s.GetCount(); i++) {
+		char ch = s[i];
+		if (ch >= 'a' && ch <= 'z')
+			ch = (char)(ch - 32);
+		r << ch;
+	}
+	return r;
+}
+
+// TEMP(diag): strict integer parse (ScanInt overloads don't take String+default here)
+static bool DiagIsInt(const String& s, int& out) {
+	if (s.IsEmpty())
+		return false;
+	int i = (s[0] == '-' || s[0] == '+') ? 1 : 0;
+	if (i >= s.GetCount())
+		return false;
+	int64 v = 0;
+	for (; i < s.GetCount(); i++) {
+		if (s[i] < '0' || s[i] > '9')
+			return false;
+		v = v * 10 + (s[i] - '0');
+	}
+	if (s[0] == '-')
+		v = -v;
+	out = (int)v;
+	return true;
+}
+
+// TEMP(diag): headless chart-render diagnostic -- spec "SYMBOL,TF,OUTPUT_FILE".
+// SYMBOL/TF accept broker names or numeric ids (period names like M5/H1 also
+// work). Builds the same factory-0 core chain the GUI charts use, with
+// Process(ci, false, false) so caches are loaded but NEVER re-stored (a
+// failed load must not overwrite good cache files with shell state). Then
+// paints one candlestick pane through the real GraphCtrl::Paint path into an
+// off-screen 1920x1080 virtual window and writes load facts plus every
+// painted candle's body rect(x,y,w,h) to OUTPUT_FILE. Caller exits after.
+static void ChartDiagRun(const String& spec) {
+	Vector<String> parts = Split(spec, ',');
+	if (parts.GetCount() != 3) {
+		ReleaseLog("DIAG bad spec (want SYM,TF,FILE): " + spec);
+		return;
+	}
+	String sym_s = parts[0];
+	String tf_s  = parts[1];
+	String out   = parts[2];
+
+	::Overlook::System& sys = GetSystem();
+
+	int sym = -1;
+	if (!DiagIsInt(sym_s, sym) || sym < 0 || sym >= sys.GetSymbolCount()) {
+		sym = -1;
+		String want = DiagUpper(sym_s);
+		for (int i = 0; i < sys.GetSymbolCount(); i++) {
+			if (DiagUpper(sys.GetSymbol(i)) == want) {
+				sym = i;
+				break;
+			}
+		}
+	}
+	int tf = -1;
+	if (!DiagIsInt(tf_s, tf) || tf < 0 || tf >= sys.GetPeriodCount()) {
+		tf = -1;
+		String want = DiagUpper(tf_s);
+		for (int t = 0; t < sys.GetPeriodCount(); t++) {
+			if (DiagUpper(sys.GetPeriodString(t)) == want) {
+				tf = t;
+				break;
+			}
+		}
+	}
+
+	FileOut fo(out);
+	if (!fo.IsOpen()) {
+		ReleaseLog("DIAG cannot open output file: " + out);
+		return;
+	}
+	if (sym < 0 || tf < 0) {
+		fo << "# DIAG FAILURE unresolved sym='" << sym_s << "' (id=" << sym << ") tf='" << tf_s << "' (id=" << tf << ")" << "\n";
+		fo.Close();
+		ReleaseLog("DIAG unresolved spec: " + spec);
+		return;
+	}
+
+	fo << "# Overlook chart diag" << "\n";
+	fo << "# requested sym=" << sym_s << "(" << sym << ") tf=" << tf_s << "(" << tf << ") virtual window 1920x1080" << "\n";
+
+	// Same core chain the GUI charts build, but without re-storing caches
+	::Overlook::Core* top = sys.CreateSingle(0, sym, tf, false);
+	if (!top) {
+		fo << "# DIAG FAILURE CreateSingle returned null" << "\n";
+		fo.Close();
+		return;
+	}
+	fo << "# core factory=" << top->GetFactory() << " sym=" << top->GetSymbol() << " tf=" << top->GetTimeframe()
+	   << " bars=" << top->GetBars() << " outputs=" << top->GetOutputCount() << " buffers=" << top->GetBufferCount() << "\n";
+
+	int bufs = top->GetBufferCount();
+	for (int j = 0; j < bufs; j++) {
+		int n = top->GetBuffer(j).GetCount();
+		fo << "buf " << j << " count=" << n
+		   << " first=" << (n > 0 ? top->GetBufferValue(j, 0) : 0.0)
+		   << " last=" << (n > 0 ? top->GetBufferValue(j, n - 1) : 0.0) << "\n";
+	}
+	if (bufs >= 3 && top->GetBuffer(0).GetCount() > 0) {
+		int n = top->GetBuffer(0).GetCount();
+		fo << "# latest bar idx=" << n - 1 << " open=" << top->GetBufferValue(0, n - 1)
+		   << " low=" << top->GetBufferValue(1, n - 1) << " high=" << top->GetBufferValue(2, n - 1) << "\n";
+	}
+
+	DataBridge* db = dynamic_cast<DataBridge*>(top);
+	fo << "# databridge=" << (db ? "yes" : "NO") << " point=" << (db ? db->GetPoint() : 0.0) << "\n";
+
+	Chart chart;
+	chart.DiagSetSymbolTf(sym, tf);
+	GraphCtrl& g = chart.AddGraph(Ptr<CoreIO>(db ? (CoreIO*)db : top));
+
+	const int W = 1920, H = 1080;
+	g.SetRect(Rect(0, 0, W, H));
+	ImageDraw img(Size(W, H));
+	g_diag_candle_rects.Clear();
+	g_diag_capture = true;
+	g.Paint(img);
+	g_diag_capture = false;
+
+	fo << "# paint screen_count=" << g.DbgScreenCount() << " shift=" << g.DbgShift()
+	   << " hi=" << g.DbgHi() << " lo=" << g.DbgLo() << "\n";
+	fo << "# rects=" << g_diag_candle_rects.GetCount() << "\n";
+	for (int i = 0; i < g_diag_candle_rects.GetCount(); i++) {
+		const Rect& rc = g_diag_candle_rects[i];
+		fo << "rect i=" << i << " x=" << rc.left << " y=" << rc.top
+		   << " w=" << rc.GetWidth() << " h=" << rc.GetHeight() << "\n";
+	}
+	fo << "# DONE" << "\n";
+	fo.Close();
+	ReleaseLog("DIAG wrote " + out + " rects=" + IntStr(g_diag_candle_rects.GetCount()));
 }
 
 GUI_APP_MAIN {
@@ -123,6 +263,7 @@ GUI_APP_MAIN {
 	}
 	
 	String dl_symbols; // -dlsymbol subset for the histdata.com downloader
+	String diag_spec;  // -diag "SYM,TF,OUTPUT_FILE" headless chart render diagnostic
 	const Vector<String>& args = CommandLine();
 	// The pair-based scanner below only inspects args at even walk positions,
 	// so a lone invocation (`Overlook.exe -import`, GetCount()==1) never ran
@@ -153,6 +294,9 @@ GUI_APP_MAIN {
 		else if (s == "-import") {
 			Config::import_data = true;
 			i--; // -import doesn't take a value
+		}
+		else if (s == "-diag") {
+			diag_spec = args[i];
 		}
 		else if (s == "-extremumtest") {
 			TestExtremumCache();
@@ -191,6 +335,14 @@ GUI_APP_MAIN {
 			HistDataDownloader dl;
 			dl.SetFilter(dl_symbols);
 			dl.DownloadAll();
+			GetSystem().Deinit();
+			Thread::ShutdownThreads();
+			return;
+		}
+
+		// TEMP(diag): headless chart render diagnostic; writes rects file then exits.
+		if (!diag_spec.IsEmpty()) {
+			ChartDiagRun(diag_spec);
 			GetSystem().Deinit();
 			Thread::ShutdownThreads();
 			return;

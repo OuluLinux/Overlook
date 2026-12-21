@@ -230,6 +230,21 @@ void Core::Refresh() {
 			refresh_lock.Leave();
 			return;
 		}
+		// A cache-loaded DataBridge owns its geometry: LoadCache restored its
+		// outputs at the true per-TF bar count. Re-sizing them to the faster-TF
+		// input count zero-fills the historical tail (seen 2026-12-21: imported
+		// M5 stretched to the M1 grid count -> "0-data" windows). Self-heal the
+		// bar accounting so GetBars()/GetCounted() match the buffers.
+		if (dynamic_cast<DataBridge*>(this)) {
+			int have = (outputs.GetCount() && outputs[0].buffers.GetCount()) ? outputs[0].buffers[0].value.GetCount() : 0;
+			if (have > 0) {
+				bars = have;
+				counted = have;
+				next_count = have;
+				refresh_lock.Leave();
+				return;
+			}
+		}
 		int count = input_count + end_offset;
 		bars = count;
 		next_count = count;

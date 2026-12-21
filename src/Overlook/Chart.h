@@ -62,6 +62,8 @@ public:
 	ChartObject& GetObject(int i) {return objects[i];}
 	int GetObjectCount() const {return objects.GetCount();}
 	void DeleteObject(int i) {objects.Remove(i);}
+	// TEMP(diag): set identity without spawning refresh threads (headless -diag mode)
+	void DiagSetSymbolTf(int s, int t) {symbol = s; tf = t;}
 	
 	Core& GetCore() {return *bardata;}
 	Color GetBackground() const {return White();}

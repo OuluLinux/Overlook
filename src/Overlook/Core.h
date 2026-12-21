@@ -325,6 +325,10 @@ public:
 	int GetBars() {return bars;}
 	int GetWindowType() {return window_type;}
 	int GetCounted() {return counted;}
+	// Mark a core's history as complete at n bars, keeping the bar accounting
+	// consistent with buffer geometry (used after bulk fills that re-size the
+	// buffers independently of the input-driven Refresh sizing path).
+	void SetBarAccounting(int n) {bars = n; counted = n; next_count = n;}
 	int GetCoreLevelCount() const {return levels.GetCount();}
 	int GetCoreLevelType(int i) const {return levels[i].style;}
 	int GetCoreLevelLineWidth(int i) const {return levels[i].line_width;}

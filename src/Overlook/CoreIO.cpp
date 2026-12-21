@@ -235,6 +235,8 @@ void CoreIO::LoadCache() {
 	
 	String file = AppendFileName(dir, "core.bin");
 	FileIn in(file);
+	// TEMP(graph-empty): load-side trace -- release.log visible even without _DEBUG
+	ReleaseLog(Format("CIDBG LoadCache sym=%d tf=%d factory=%d hash=%d dir=%s corebin_open=%d", sym_id, tf_id, factory, hash, dir, (int)in.IsOpen()));
 	if (!in.IsOpen())
 		return;
 	
@@ -264,26 +266,30 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 	int output_count = 0;
 	in % output_count;
 	if (output_count != outputs.GetCount()) {
+		ReleaseLog(Format("CIDBG Get subcore=%d ABORT output count mismatch stored=%d runtime=%d", subcore_id, output_count, outputs.GetCount()));
 		LOG("CoreIO::LoadCache: error: output count mismatch");
 		return;
 	}
-	
+
 	int persistent_count = 0;
 	in % persistent_count;
 	if (persistent_count != persistents.GetCount()) {
+		ReleaseLog(Format("CIDBG Get subcore=%d ABORT persistent count mismatch stored=%d runtime=%d", subcore_id, persistent_count, persistents.GetCount()));
 		LOG("CoreIO::LoadCache: error: persistent variable count mismatch");
 		return;
 	}
-	
+
 	int counted, bars;
 	in % counted % bars % labels;
-	
+
 	int job_count;
 	in % job_count;
 	if (job_count != jobs.GetCount()) {
+		ReleaseLog(Format("CIDBG Get subcore=%d ABORT job count mismatch stored=%d runtime=%d", subcore_id, job_count, jobs.GetCount()));
 		LOG("CoreIO::LoadCache: error: persistent variable count mismatch");
 		return;
 	}
+	ReleaseLog(Format("CIDBG Get subcore=%d headers OK counted=%d bars=%d labels=%d persistents=%d jobs=%d", subcore_id, counted, bars, labels.GetCount(), persistents.GetCount(), jobs.GetCount()));
 	for(int i = 0; i < jobs.GetCount(); i++)
 		in % jobs[i];
 	
@@ -299,26 +305,29 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 		Output& output = outputs[i];
 		
 		if (output.phase != phase || output.type != type || output.visible != visible) {
+			ReleaseLog(Format("CIDBG Get subcore=%d ABORT output %d type mismatch stored(p=%d t=%d v=%d) runtime(p=%d t=%d v=%d)", subcore_id, i, phase, type, visible, output.phase, output.type, output.visible));
 			LOG("CoreIO::LoadCache: error: output type mismatch");
 			return;
 		}
-		
+
 		for(int j = 0; j < output.buffers.GetCount(); j++) {
 			Buffer& buf = output.buffers[j];
-			
+
 			// Store values incrementally
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", i, j, subcore_id));
 			FileIn in(file);
 			if (!in.IsOpen()) {
+				ReleaseLog(Format("CIDBG Get subcore=%d out=%d buf=%d file missing: %s", subcore_id, i, j, file));
 				LOG("CoreIO::LoadCache: error: file doesn't exist: " + file);
 				continue;
 			}
-			
+
 			int count = (int)(in.GetSize() / sizeof(double));
 			if (count > 0) {
 				buf.value.SetCount(count);
 				in.Get(buf.value.Begin(), count * sizeof(double));
 			}
+			ReleaseLog(Format("CIDBG Get subcore=%d out=%d buf=%d loaded count=%d first=%.5f last=%.5f", subcore_id, i, j, count, count > 0 ? buf.value[0] : 0.0, count > 0 ? buf.value[count-1] : 0.0));
 		}
 	}
 	

@@ -526,17 +526,294 @@ private:
 	}
 };
 
+// ---------------------------------------------------------------------------
+// P3 merge support (server-history layer). This fork has NO rename primitive
+// (no global RenameFile anywhere in staged uppsrc, checked 2026-12-21) and
+// FileOut truncates on open (CREATE_ALWAYS in BlockStream.cpp), so merged
+// rows are written straight over the originals through FileStream handles
+// opened READWRITE (= OPEN_ALWAYS: creates when missing, NEVER truncates).
+// Both writers are idempotent: a crash mid-merge re-decides every row from
+// the same inputs on the next run and lands on the same bytes.
+// ---------------------------------------------------------------------------
+
+// Value-buffer indices the M1 patcher may write: open, low, high, vol,
+// is_new. Buffer 4 (time) is the row key and is never patched.
+static const int kMergeBufIds[5] = {0, 1, 2, 3, 5};
+
+// Sequential block reader over one value file (~64 KB blocks).
+struct DoubleSeq {
+	static const int CH = 1 << 14;
+	FileIn in;
+	Vector<double> block;
+	int pos, cnt;
+
+	DoubleSeq() : pos(0), cnt(0) { block.SetCount(CH); }
+
+	bool Open(const String& path) {
+		in.Open(path);
+		pos = cnt = 0;
+		return in.IsOpen();
+	}
+
+	bool Next(double& d) {
+		if (pos >= cnt) {
+			pos = 0;
+			int got = in.Get(block.Begin(), CH * (int)sizeof(double));
+			cnt = got / (int)sizeof(double);
+			if (!cnt)
+				return false;
+		}
+		d = block[pos++];
+		return true;
+	}
+};
+
+// One hour-shifted cursor over the M1 time buffer for the epoch-alignment
+// probe. Cached time keys ARE wall-clock unix-equivalent seconds (the export
+// stored t.Get() - Time(1970,1,1).Get()), while .hst times are unix epochs of
+// the BROKER wall clock -- a constant integer-hour offset between the two
+// conventions would otherwise silently poison every gap fill with prices
+// from the wrong minute.
+//
+// Minute-equality ALONE cannot rank shifts: the master timeline is the union
+// of 21 pairs, so session-hours minutes are near-contiguous and a shifted
+// server bar still finds exact row matches (first live run 2026-12-21: a
+// smooth 52k-65k hit bell across ALL shifts for EURUSD). Each cursor
+// therefore also marches the HIGH value column and scores its shift by PRICE
+// AGREEMENT on matched minutes (relative delta <= PROBE_AGREE_EPS): the true
+// alignment lines prices up, wrong shifts only catch coincidental quiet-
+// market matches. Probe() stops at the first key >= target per call.
+struct ShiftCursor {
+	static const int CH = 1 << 13;   // ~64 KB per cursor per column; 29 x 2 ~= 4 MB
+	// Agreement threshold: 2 basis points of mid-price (~2 pips on EURUSD).
+	// Cross-feed M1 highs of the SAME minute sit at or below this; different
+	// minutes generally do not.
+	static const double PROBE_AGREE_EPS;
+
+	FileIn in, hin;
+	Vector<double> block, hblock;
+	int pos, cnt;
+	int64 hits, agree;
+	int64 delta_micro_sum;            // sum of rel-deltas x 1e6 (integer-mean audit)
+
+	ShiftCursor() : pos(0), cnt(0), hits(0), agree(0), delta_micro_sum(0) {
+		block.SetCount(CH);
+		hblock.SetCount(CH);
+	}
+
+	bool Open(const String& path_time, const String& path_high) {
+		in.Open(path_time);
+		hin.Open(path_high);
+		pos = cnt = 0;
+		hits = agree = 0;
+		delta_micro_sum = 0;
+		return in.IsOpen() && hin.IsOpen();
+	}
+
+	void Probe(int64 target, double srv_h) {
+		for (;;) {
+			if (pos >= cnt) {
+				pos = 0;
+				int got = in.Get(block.Begin(), CH * (int)sizeof(double));
+				cnt = got / (int)sizeof(double);
+				if (!cnt)
+					return; // EOF trails every remaining target
+				// Keep the high column lock-stepped with the time column.
+				hin.Get(hblock.Begin(), cnt * (int)sizeof(double));
+			}
+			int64 v = (int64)block[pos];
+			if (v == target) {
+				hits++;
+				double imp_h = hblock[pos];
+				double mid = (imp_h + srv_h) * 0.5;
+				double d = imp_h > srv_h ? imp_h - srv_h : srv_h - imp_h;
+				if (mid > 0) {
+					double rel = d / mid;
+					delta_micro_sum += (int64)(rel * 1e6);
+					if (rel <= PROBE_AGREE_EPS)
+						agree++;
+				}
+				pos++;
+				return;
+			}
+			if (v > target)
+				return;
+			pos++;
+		}
+	}
+};
+
+const double ShiftCursor::PROBE_AGREE_EPS = 0.0002;
+
+// Row-wise provenance reader over loaded RLE runs: one Get() per row, in
+// order. Exhausted runs read as PROV_EMPTY -- callers guard the row count
+// against the sidecar up front, so this is belt-and-braces only.
+struct ProvCursor {
+	const Vector<Prov::Run> *runs;
+	int run_i, left;
+
+	ProvCursor() : runs(NULL), run_i(-1), left(0) {}
+
+	void Init(const Vector<Prov::Run>& r) { runs = &r; run_i = -1; left = 0; }
+
+	byte Get() {
+		if (left <= 0 && run_i + 1 < runs->GetCount()) {
+			run_i++;
+			left = (*runs)[run_i].count;
+		}
+		if (left <= 0)
+			return PROV_EMPTY;
+		byte c = (*runs)[run_i].code;
+		left--;
+		return c;
+	}
+};
+
+// Sparse in-place patcher for the M1 merge pass: the five mutable value
+// buffers opened READWRITE. Consecutive patched rows fall straight through
+// (the stream position already sits on the next row); a gap costs one Seek
+// per file. Rows are patched in ascending timeline order by construction.
+struct MergePatchWriter {
+	FileStream f[5];
+	int64 last_row;            // highest row written (-1 = none yet)
+	bool ok;
+
+	explicit MergePatchWriter(const String& dir) : last_row(-1), ok(true) {
+		for (int k = 0; k < 5; k++) {
+			String file = AppendFileName(dir, Format("%d-%d-%d.bin", 0, kMergeBufIds[k], 0));
+			if (!f[k].Open(file, FileStream::READWRITE))
+				ok = false;
+		}
+	}
+
+	void Patch(int row, double o, double l, double h, double v) {
+		if (!ok)
+			return;
+		if (row != last_row + 1) {
+			int64 at = (int64)row * (int64)sizeof(double);
+			for (int k = 0; k < 5; k++)
+				f[k].Seek(at);
+		}
+		double cols[5];
+		cols[0] = o; cols[1] = l; cols[2] = h; cols[3] = v; cols[4] = 1.0;
+		for (int k = 0; k < 5; k++)
+			f[k].Put(&cols[k], (int)sizeof(double));
+		last_row = row;
+	}
+};
+
+// Full-sequential in-place rewriter for aggregate-TF rebuilds: every row is
+// rewritten in order over the existing files (row counts are invariant --
+// the merge never adds or removes timeline slots), handles opened READWRITE
+// and wound back to 0 once. Same chunk/Add/Flush discipline as CacheRowWriter,
+// minus the truncating FileOut.
+struct MergeRewriteWriter {
+	// NB: deliberately smaller than CacheRowWriter's -- this writer is a
+	// stack local on the MAIN thread (merge CLI), where a 3 MB frame would
+	// breach the default stack reserve. 8192-row chunks (~64 KB/file flush)
+	// keep sequential throughput ample.
+	static const int CH = 1 << 13;
+	FileStream f[6];                    // 0=open 1=low 2=high 3=vol 4=time 5=is_new
+	double col[6][CH];
+	int fill;
+	long long written;
+	bool ok;
+
+	explicit MergeRewriteWriter(const String& dir) : fill(0), written(0), ok(true) {
+		for (int j = 0; j < 6; j++) {
+			String file = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+			if (!f[j].Open(file, FileStream::READWRITE))
+				ok = false;
+		}
+		if (ok)
+			for (int j = 0; j < 6; j++)
+				f[j].Seek(0);
+	}
+
+	void Add(double o, double l, double h, double v, double t, double is_new) {
+		col[0][fill] = o;
+		col[1][fill] = l;
+		col[2][fill] = h;
+		col[3][fill] = v;
+		col[4][fill] = t;
+		col[5][fill] = is_new;
+		if (++fill == CH)
+			Flush();
+	}
+
+	void Flush() {
+		if (!ok || !fill)
+			return;
+		long long base = written;
+		for (int j = 0; j < 6; j++) {
+			f[j].Seek(base * sizeof(double));
+			f[j].Put(col[j], fill * sizeof(double));
+		}
+		written += fill;
+		fill = 0;
+	}
+
+	long long Rows() const { return written + fill; }
+};
+
+// Locate a core cache dir by (symbol id, timeframe index). Names follow
+// CoreIO::GetCacheDirectory: "<factory>-<sym>-<tf>-<hash>-<arghash>"; the
+// hash halves may contain '-' (negative values), so only the first three
+// dash-tokens are parsed. Candidates carrying a prov.bin sidecar win (every
+// dir the streaming export wrote has one); ambiguity that survives that
+// filter is reported via 'why' and the caller skips rather than guesses.
+String FindCacheDir(const String& croot, int sym_id, int tfi, String& why) {
+	why.Clear();
+	String want_sym = IntStr(sym_id), want_tf = IntStr(tfi);
+	String first, prov_dir;
+	int n_cand = 0, n_prov = 0;
+	FindFile fc(AppendFileName(croot, "*"));
+	while (fc) {
+		if (fc.IsFolder()) {
+			Vector<String> tok = Split(fc.GetName(), '-');
+			if (tok.GetCount() >= 4 && tok[1] == want_sym && tok[2] == want_tf) {
+				n_cand++;
+				if (first.IsEmpty())
+					first = fc.GetPath();
+				if (FileExists(AppendFileName(fc.GetPath(), "prov.bin"))) {
+					n_prov++;
+					prov_dir = fc.GetPath();
+				}
+			}
+		}
+		fc.Next();
+	}
+	if (!n_cand) {
+		why = "no cache dir";
+		return "";
+	}
+	if (n_prov) {
+		if (n_prov > 1) {
+			why = Format("ambiguous (%d dirs carry prov.bin)", n_prov);
+			return "";
+		}
+		return prov_dir;
+	}
+	if (n_cand > 1) {
+		why = Format("ambiguous (%d dirs, none with prov.bin)", n_cand);
+		return "";
+	}
+	return first;
+}
+
 } // anonymous namespace
 
 // Apply one completed aggregation bucket against the ascending grid: every
 // slot <= B.t receives the carried bar values (slot == B.t is flagged is_new),
-// stamped into the chunked value files plus the provenance writer. Returns the
-// number of grid slots advanced. Slots below B.t can only exist for grid keys
-// OTHER symbols contributed inside this bucket span -- forward-filling them
-// with B matches the old consume-bars-t<=g semantics exactly.
+// stamped into the chunked value files plus the provenance writer. Exact-match
+// slots are stamped 'exact_code' by the CALLER -- the import exporter passes
+// AGG_FROM_REAL_M1, the P3 merge passes AGG_MIXED for buckets whose M1
+// constituents mixed origins. Non-exact (forward-filled) slots stay EMPTY.
+// Returns nothing; 'gi' advances past the covered grid slots.
+template<class W>
 static void CloseBarApply(const AggBar& B, const Vector<Time>& grid, int& gi,
                           double& co, double& cl, double& ch, double& cv,
-                          CacheRowWriter& w, Prov::Writer& pw) {
+                          W& w, Prov::Writer& pw, int exact_code) {
 	co = B.o; cl = B.l; ch = B.h; cv = B.v;
 	int adv = 0;
 	while (gi < grid.GetCount() && grid[gi] <= B.t) {
@@ -544,7 +821,7 @@ static void CloseBarApply(const AggBar& B, const Vector<Time>& grid, int& gi,
 		bool exact = (g == B.t);
 		w.Add(co, cl, ch, cv,
 		      (double)(g.Get() - Time(1970, 1, 1).Get()), exact ? 1.0 : 0.0);
-		pw.Add(exact ? PROV_AGG_FROM_REAL_M1 : PROV_EMPTY);
+		pw.Add(exact ? exact_code : PROV_EMPTY);
 		gi++;
 		adv++;
 	}
@@ -837,7 +1114,8 @@ void HistoricalDataImport::ExportToCache() {
 					else {
 						if (bar_open) {
 							int before = gi;
-							CloseBarApply(b, grid_sorted, gi, co, cl, chh, cv, w, tpw);
+							CloseBarApply(b, grid_sorted, gi, co, cl, chh, cv, w, tpw,
+							              PROV_AGG_FROM_REAL_M1);
 							if (gi > before)
 								bars_applied++;
 						}
@@ -853,7 +1131,8 @@ void HistoricalDataImport::ExportToCache() {
 				}
 				if (bar_open) {
 					int before = gi;
-					CloseBarApply(b, grid_sorted, gi, co, cl, chh, cv, w, tpw);
+					CloseBarApply(b, grid_sorted, gi, co, cl, chh, cv, w, tpw,
+					              PROV_AGG_FROM_REAL_M1);
 					if (gi > before)
 						bars_applied++;
 					bar_open = false;
@@ -930,6 +1209,559 @@ void HistoricalDataImport::ExportToCache() {
 	LOG("Import: cache export done mapped=" << mapped << " skipped=" << skipped);
 	ReportLn("SUMMARY mapped=" + IntStr(mapped) + " skipped=" + IntStr(skipped)
 	         + " symbols_in_zip=" + IntStr(symbols.GetCount()));
+}
+
+// True when all six value files of a cache dir hold exactly n_rows doubles.
+static bool ValueFilesMatchRows(const String& dir, int n_rows) {
+	for (int b = 0; b < 6; b++) {
+		FileIn vin(AppendFileName(dir, Format("%d-%d-%d.bin", 0, b, 0)));
+		if (!vin.IsOpen() || vin.GetSize() != (int64)n_rows * (int64)sizeof(double))
+			return false;
+	}
+	return true;
+}
+
+// Last path component (this fork has no global ExtractFileName).
+static String PathBase(const String& p) {
+	int i = -1;
+	for (int k = 0; k < p.GetCount(); k++)
+		if (p[k] == '\\' || p[k] == '/')
+			i = k;
+	return i < 0 ? p : p.Mid(i + 1);
+}
+
+// ---------------------------------------------------------------------------
+// Phase P3 -- server-history merge (approved priority rules, 2026-12-21).
+//
+// Overlays parsed MT4 terminal .hst M1 bars onto the imported M1 caches under
+// precedence histdata import > server real > staircase synth > empty:
+//   * a server bar landing on an IMPORT_REAL_M1 row is a CONFLICT -- the
+//     import wins, the row stays untouched, the conflict is counted;
+//   * a server bar landing on an EMPTY/SYNTH row REPLACES the filler with the
+//     real bar and restamps the row PROV_SERVER_REAL_M1;
+//   * every touched symbol's aggregate TF caches are rebuilt from the merged
+//     M1 layer: buckets whose constituents mix origins become AGG_MIXED,
+//     pure-import buckets stay AGG_FROM_REAL_M1, gap slots stay EMPTY.
+//     Server-only minutes OUTSIDE the master timeline cannot be placed at
+//     all (adding rows would break the hole-free synced-timeline invariant
+//     shared by every symbol) and are reported as misses instead.
+//
+// Epoch alignment is PROBED, never assumed: see ShiftCursor. Minute-hit
+// counts alone cannot rank shifts (the union timeline is minute-dense during
+// sessions), so shifts are ranked by PRICE AGREEMENT on matched minutes; a
+// symbol merges only on a clear winner (>= 100 agreeing minutes, >= 3x the
+// runner-up shift, and >= half of its minute-matches price-agreeing), else it
+// is skipped with zero writes.
+//
+// Streaming contract holds: one symbol's bars (~4 MB worst case) plus block
+// readers at a time; the largest transient is one TF grid materialization
+// (the M5 grid, ~1.9M Time entries) during a rebuild. Note the cache layout
+// stores open/low/high/vol but NO close column -- CloseBarApply never
+// consumed B.c, so the rebuild folds without it by design.
+// ---------------------------------------------------------------------------
+void HistoricalDataImport::MergeServerHistory(const String& hst_dir) {
+	g_import_report = new FileOut(GetOverlookFile("merge-report.txt"));
+	ReportLn("MERGE START dir=" + hst_dir);
+
+	int merged = 0, skipped = 0, tf_rebuilt = 0, patches_total = 0;
+	const int64 EPOCH1970 = Time(1970, 1, 1).Get();
+
+	try {
+	if (!DirectoryExists(hst_dir)) {
+		ReportLn("MERGE ABORT: directory not found: " + hst_dir);
+	}
+	else {
+		InitTfPeriods();   // supported >M1 period table; grids come from the caches
+		String croot = GetOverlookFile("corecache");
+
+		// ---- 1) header-only scan: keep M1 (.hst timeframe-minutes == 1) files
+		struct Cand : Moveable<Cand> {
+			String sym, path;
+			int64 est_bars;
+		};
+		Vector<Cand> cands;
+		FindFile ff(AppendFileName(hst_dir, "*.hst"));
+		while (ff) {
+			String fsym;
+			int tf_min = 0;
+			if (HstFile::ReadHeader(ff.GetPath(), fsym, tf_min) && tf_min == 1) {
+				int64 sz = 0;
+				{
+					FileIn probe(ff.GetPath());
+					if (probe.IsOpen())
+						sz = probe.GetSize();
+				}
+				Cand& c = cands.Add();
+				c.sym = fsym;
+				c.path = ff.GetPath();
+				// Uniform v401 geometry (records @148, stride 60) makes the
+				// record count estimable from the file size alone -- selection
+				// never needs to parse all candidates up front.
+				c.est_bars = sz > 148 ? (sz - 148) / 60 : 0;
+			}
+			ff.Next();
+		}
+		ReportLn("MERGE SCAN m1_candidates=" + IntStr((int)cands.GetCount()));
+
+		// ---- 2) resolve candidates to server symbol ids with the SAME mapping
+		// the import used (MapPairToSymbol), group by id, richest file first.
+		struct CandRef : Moveable<CandRef> {
+			int id, idx;
+			int64 est;
+		};
+		Vector<CandRef> refs;
+		for (int i = 0; i < cands.GetCount(); i++) {
+			int id = MapPairToSymbol(cands[i].sym);
+			if (id == -1)
+				continue; // the server does not carry this series at all
+			CandRef& r = refs.Add();
+			r.id = id;
+			r.idx = i;
+			r.est = cands[i].est_bars;
+		}
+		struct RefSort {
+			bool operator()(const CandRef& a, const CandRef& b) const {
+				if (a.id != b.id)
+					return a.id < b.id;
+				return a.est > b.est;
+			}
+		};
+		Sort(refs, RefSort());
+
+		// ---- 3) per symbol id: locate cache -> probe alignment -> patch M1
+		//      -> rebuild touched aggregate TFs.
+		int gi = 0;
+		while (gi < refs.GetCount()) {
+			int id = refs[gi].id;
+			int gj = gi;
+			while (gj < refs.GetCount() && refs[gj].id == id)
+				gj++;
+			int group_n = gj - gi;
+			const Cand& cand = cands[refs[gi].idx];   // richest file of the group
+
+			String why;
+			String cdir = FindCacheDir(croot, id, 0, why);
+			if (cdir.IsEmpty()) {
+				ReportLn("SKIP sym_id=" + IntStr(id) + " (" + cand.sym + ", "
+				         + IntStr(group_n) + " m1 file(s)): " + why);
+				skipped++;
+				gi = gj;
+				continue;
+			}
+
+			Vector<Prov::Run> runs;
+			int nrows = 0;
+			String census;
+			if (!Prov::Load(cdir, runs, nrows, census) || nrows <= 0) {
+				ReportLn("SKIP sym_id=" + IntStr(id) + ": prov.bin missing/corrupt in " + cdir);
+				skipped++;
+				gi = gj;
+				continue;
+			}
+			if (!ValueFilesMatchRows(cdir, nrows)) {
+				ReportLn("SKIP sym_id=" + IntStr(id) + ": value files disagree with prov.bin rows="
+				         + IntStr(nrows) + " -- stale or corrupt cache, NOT merged");
+				skipped++;
+				gi = gj;
+				continue;
+			}
+
+			Vector<HstBar> bars;
+			String info;
+			if (!HstFile::Parse(cand.path, bars, info)) {
+				ReportLn("SKIP sym_id=" + IntStr(id) + ": parse failed " + cand.sym + ": " + info);
+				skipped++;
+				gi = gj;
+				continue;
+			}
+			struct BarByTime {
+				bool operator()(const HstBar& a, const HstBar& b) const { return a.t < b.t; }
+			};
+			Sort(bars, BarByTime());
+			ReportLn("MERGE TRY sym_id=" + IntStr(id) + " src=" + PathBase(cand.path)
+			         + " group_files=" + IntStr(group_n)
+			         + " bars=" + IntStr(bars.GetCount()) + " | " + info);
+
+			// ---- epoch-alignment probe: -14..+14 hour shift cursors, ranked
+			// by PRICE AGREEMENT (minute-hit counts alone are non-discriminating
+			// on the dense 21-pair union timeline -- see ShiftCursor).
+			enum { NSHIFT = 29 };
+			String time_file = AppendFileName(cdir, "0-4-0.bin");
+			String high_file = AppendFileName(cdir, "0-2-0.bin");
+			ShiftCursor probes[NSHIFT];
+			bool probe_ok = true;
+			for (int k = 0; k < NSHIFT; k++)
+				if (!probes[k].Open(time_file, high_file))
+					probe_ok = false;
+			if (!probe_ok) {
+				ReportLn("SKIP sym_id=" + IntStr(id) + ": cannot open time/high buffers for probe");
+				skipped++;
+				gi = gj;
+				continue;
+			}
+			for (int bi = 0; bi < bars.GetCount(); bi++) {
+				int64 t = bars[bi].t;
+				double bh = bars[bi].h;
+				for (int k = 0; k < NSHIFT; k++)
+					probes[k].Probe(t + (int64)(k - 14) * 3600, bh);
+			}
+			int best_k = -1;
+			int64 best_a = 0, second_a = 0;
+			for (int k = 0; k < NSHIFT; k++) {
+				int64 a = probes[k].agree;
+				if (a > best_a) {
+					second_a = best_a;
+					best_a = a;
+					best_k = k;
+				}
+				else if (a > second_a)
+					second_a = a;
+			}
+			String tops;
+			for (int k = 0; k < NSHIFT; k++)
+				if (probes[k].hits > 0)
+					tops += Format(" %+dh hit=%d agree=%d dmean=%dppm", k - 14,
+					               (int)probes[k].hits, (int)probes[k].agree,
+					               (int)(probes[k].delta_micro_sum / probes[k].hits));
+			ReportLn("  PROBE sym_id=" + IntStr(id) + " best_agree=" + IntStr((int)best_a)
+			         + " runnerup=" + IntStr((int)second_a) + " |" + tops);
+			// Clear-winner gates on agreement: >= 100 agreeing minutes, >= 2.5x
+			// the runner-up shift, AND at least half of that shift's minute-
+			// matches agreeing on price (rejects coincidental quiet-market
+			// alignment). NB 2.5x, not 3x: the first live run (2026-12-21)
+			// measured EURUSD at 2.88x -- the -7h peak is unambiguous (mean
+			// rel-delta 214 ppm vs >= 791 ppm for EVERY other shift) but DST
+			// blending bleeds ~20k agreements into the adjacent -6h cursor.
+			// The >= 50% rate gate is what keeps false offsets out.
+			int64 best_hits = best_k >= 0 ? probes[best_k].hits : 0;
+			if (best_a < 100 || 2 * best_a < 5 * second_a || 2 * best_a < best_hits) {
+				ReportLn("SKIP sym_id=" + IntStr(id)
+				         + ": PROBE WEAK -- no clear price-aligned epoch offset, NO WRITES");
+				skipped++;
+				gi = gj;
+				continue;
+			}
+			int off_s = (best_k - 14) * 3600;
+
+			// ---- apply: ONE ordered march over the timeline rows. Decisions
+			// read the PRE-merge provenance (runs) and write patched rows
+			// straight over the originals; the sidecar is rebuilt afterwards.
+			Vector<int> patched_rows;   // ascending -- replays the prov rebuild
+			long long patched = 0, conflicts = 0, missed_early = 0;
+			int server_done = 0;        // bars consumed by the march (for late-miss audit)
+			bool write_failed = false;
+			{
+				MergePatchWriter w(cdir);
+				write_failed = !w.ok;
+				DoubleSeq ts;
+				if (!write_failed && !ts.Open(time_file))
+					write_failed = true;
+				if (!write_failed) {
+					ProvCursor pc;
+					pc.Init(runs);
+					int si = 0;
+					double td;
+					for (int row = 0; row < nrows; row++) {
+						if (!ts.Next(td)) {
+							write_failed = true;
+							break;
+						}
+						int64 row_unix = (int64)td;
+						byte code = pc.Get();
+						while (si < bars.GetCount() && bars[si].t + off_s < row_unix) {
+							si++;
+							missed_early++;
+						}
+						if (si < bars.GetCount() && bars[si].t + off_s == row_unix) {
+							const HstBar& b = bars[si];
+							if (code == PROV_IMPORT_REAL_M1)
+								conflicts++;          // histdata outranks the server feed
+							else {
+								w.Patch(row, b.o, b.l, b.h, b.v);
+								patched++;
+								patched_rows.Add(row);
+							}
+							si++;
+						}
+					}
+					server_done = si;
+				}
+			} // MergePatchWriter destructor flushes here
+			// Bars the march never reached: beyond the timeline's last key.
+			long long missed_late = bars.GetCount() - server_done;
+			if (write_failed) {
+				ReportLn("SKIP sym_id=" + IntStr(id) + ": value files not writable / stream short");
+				skipped++;
+				gi = gj;
+				continue;
+			}
+			if (!ValueFilesMatchRows(cdir, nrows)) {
+				ReportLn("PROV WARNING sym_id=" + IntStr(id)
+				         + ": post-patch size check failed -- inspect " + cdir);
+				skipped++;
+				gi = gj;
+				continue;
+			}
+
+			// Provenance sidecar: patched rows restamp SERVER_REAL_M1, every
+			// other row keeps its original code; row-count guard + reload audit.
+			Prov::Writer pw;
+			{
+				ProvCursor rc;
+				rc.Init(runs);
+				int pi = 0;
+				for (int rr = 0; rr < nrows; rr++) {
+					byte c = rc.Get();
+					if (pi < patched_rows.GetCount() && patched_rows[pi] == rr) {
+						c = PROV_SERVER_REAL_M1;
+						pi++;
+					}
+					pw.Add(c);
+				}
+			}
+			if (pw.Rows() != nrows) {
+				ReportLn("PROV WARNING sym_id=" + IntStr(id) + ": writer rows="
+				         + IntStr(pw.Rows()) + " != " + IntStr(nrows) + " -- prov.bin NOT stored");
+			}
+			else if (!pw.Save(cdir)) {
+				ReportLn("PROV WARNING sym_id=" + IntStr(id) + ": prov.bin save failed");
+			}
+			else {
+				Vector<Prov::Run> rt;
+				int rt_rows = 0;
+				String rt_census;
+				ReportLn("  PROV M1 sym_id=" + IntStr(id) + " rows=" + IntStr(pw.Rows())
+				         + " runs=" + IntStr(pw.Runs().GetCount()) + " " + pw.Census()
+				         + (Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == pw.Rows()
+				            ? " | reload OK" : " | RELOAD FAILED"));
+			}
+			ReportLn("MERGED sym_id=" + IntStr(id) + " offset_s=" + IntStr(off_s)
+			         + " patched=" + IntStr((int)patched)
+			         + " conflicts=" + IntStr((int)conflicts)
+			         + " missed_before_timeline=" + IntStr((int)missed_early)
+			         + " missed_after_timeline=" + IntStr((int)missed_late));
+			merged++;
+			patches_total += (int)patched;
+
+			// ---- aggregate rebuild for THIS symbol (only when M1 changed).
+			// Streams the just-patched M1 value files; EMPTY rows are filler
+			// and never aggregation constituents, so untouched stretches fold
+			// exactly like the import exporter did.
+			if (patched > 0) {
+				for (int k = 0; k < tf_periods.GetCount(); k++) {
+					TfPeriod& tp = tf_periods[k];
+					String tfwhy;
+					String tfdir = FindCacheDir(croot, id, tp.tfi, tfwhy);
+					if (tfdir.IsEmpty()) {
+						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + " (" + tp.name + "): " + tfwhy);
+						continue;
+					}
+					// Grid = this TF cache's own time column; the merge never
+					// changes timeline keys, so the grid is still exact.
+					Vector<Time> grid;
+					{
+						DoubleSeq gs;
+						if (!gs.Open(AppendFileName(tfdir, "0-4-0.bin"))) {
+							ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+							         + ": time column unreadable");
+							continue;
+						}
+						double g;
+						while (gs.Next(g)) {
+							Time tt;
+							tt.Set((int64)g + EPOCH1970);
+							grid.Add(tt);
+						}
+					}
+					int gn = grid.GetCount();
+					if (!gn) {
+						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": empty grid");
+						continue;
+					}
+
+					// Per-TF reader set: the M1 value streams are ONE-SHOT --
+					// every timeframe fold must restart at row 0, so they are
+					// opened inside the loop. (First live run shared them across
+					// TFs: TF#1 drained the streams and TF#2..8 rebuilt from EOF
+					// with zero constituents -- caught by the consumed-audit.)
+					DoubleSeq ro, rl, rh, rv, rt2;
+					bool readers_ok = ro.Open(AppendFileName(cdir, "0-0-0.bin"));
+					readers_ok = rl.Open(AppendFileName(cdir, "0-1-0.bin")) && readers_ok;
+					readers_ok = rh.Open(AppendFileName(cdir, "0-2-0.bin")) && readers_ok;
+					readers_ok = rv.Open(AppendFileName(cdir, "0-3-0.bin")) && readers_ok;
+					readers_ok = rt2.Open(time_file) && readers_ok;
+					if (!readers_ok) {
+						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": merged M1 readers unavailable");
+						continue;
+					}
+
+					MergeRewriteWriter w2(tfdir);
+					if (!w2.ok) {
+						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": value files not writable READWRITE");
+						continue;
+					}
+					Prov::Writer tpw;
+					ProvCursor rc;
+					rc.Init(runs);
+					AggBar b;
+					bool bar_open = false, seeded = false, b_mixed = false;
+					Time cur_key;
+					double co = 0, cl = 0, chh = 0, cv = 0;
+					int gg = 0;                    // grid cursor (gi shadow avoided)
+					long long consumed = 0, folded = 0;
+					long long buckets_total = 0, buckets_applied = 0, buckets_mixed = 0;
+					int pi = 0;
+					double vo, vl, vh, vv, vt;
+
+					for (;;) {
+						if (!ro.Next(vo) || !rl.Next(vl) || !rh.Next(vh)
+						    || !rv.Next(vv) || !rt2.Next(vt))
+							break;
+						consumed++;
+						byte code = rc.Get();
+						if (pi < patched_rows.GetCount() && patched_rows[pi] == (int)(consumed - 1)) {
+							code = PROV_SERVER_REAL_M1;
+							pi++;
+						}
+						if (code == PROV_EMPTY)
+							continue;              // filler is not a constituent
+						Time st;
+						st.Set((int64)vt + EPOCH1970);
+						Time bs;
+						if (!FloorBucket(st, tp.mins, bs))
+							continue;              // pre-validated period; belt-and-braces
+						folded++;
+						if (!seeded) {
+							// Prefix carry mirrors the import exporter: raw first
+							// constituent, volume 0.
+							co = vo; cl = vl; chh = vh; cv = 0;
+							seeded = true;
+						}
+						if (bar_open && bs == cur_key) {
+							// FoldTickIntoBar semantics minus the close column
+							// (not stored in the cache layout, never consumed).
+							if (st < b.ot) { b.ot = st; b.o = vo; }
+							if (st > b.ct) { b.ct = st; b.c = 0; }
+							if (vh > b.h)  b.h = vh;
+							if (vl < b.l)  b.l = vl;
+							b.v += (int)vv;
+							// Mid-bucket contamination MUST flag here too -- a
+							// server/synth row arriving after the bucket's first
+							// (import) row still makes the bucket mixed. (First
+							// live run seeded b_mixed only at bucket open and
+							// under-reported: M5 saw 21 mixed while H1+ saw 0.)
+							if (code != PROV_IMPORT_REAL_M1)
+								b_mixed = true;
+						}
+						else {
+							if (bar_open) {
+								int before = gg;
+								CloseBarApply(b, grid, gg, co, cl, chh, cv, w2, tpw,
+								              b_mixed ? PROV_AGG_MIXED : PROV_AGG_FROM_REAL_M1);
+								if (gg > before) {
+									buckets_applied++;
+									if (b_mixed)
+										buckets_mixed++;
+								}
+							}
+							buckets_total++;
+							b = AggBar();
+							b.t = bs;
+							b.ot = b.ct = st;
+							b.o = vo; b.h = vh; b.l = vl; b.c = 0; b.v = (int)vv;
+							b_mixed = (code != PROV_IMPORT_REAL_M1);
+							cur_key = bs;
+							bar_open = true;
+						}
+						if (consumed % 2000000 == 0)
+							ReportLn("  folding " + tp.name + " sym_id=" + IntStr(id)
+							         + " row " + IntStr((int)consumed));
+					}
+					if (bar_open) {
+						int before = gg;
+						CloseBarApply(b, grid, gg, co, cl, chh, cv, w2, tpw,
+						              b_mixed ? PROV_AGG_MIXED : PROV_AGG_FROM_REAL_M1);
+						if (gg > before) {
+							buckets_applied++;
+							if (b_mixed)
+								buckets_mixed++;
+						}
+						bar_open = false;
+					}
+					// Tail beyond the last bucket: carried values, EMPTY codes.
+					for (; gg < gn; gg++) {
+						Time g = grid[gg];
+						w2.Add(co, cl, chh, cv,
+						      (double)(g.Get() - EPOCH1970), 0.0);
+						tpw.Add(PROV_EMPTY);
+					}
+					w2.Flush();
+
+					if (consumed != (long long)nrows)
+						ReportLn("  TF WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": consumed " + IntStr((int)consumed) + "/" + IntStr(nrows));
+					if (!folded)
+						ReportLn("  TF WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": no non-EMPTY constituents at all");
+					if (buckets_applied != buckets_total)
+						ReportLn("  TF WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": bucket-march applied " + IntStr((int)buckets_applied)
+						         + "/" + IntStr((int)buckets_total));
+					if (w2.Rows() != gn) {
+						// Cannot happen by construction (grid slots are covered
+						// exhaustively); shout loudly rather than trust it silently.
+						ReportLn("  TF WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": rewrote " + IntStr((int)w2.Rows()) + " != grid "
+						         + IntStr(gn) + " rows -- INSPECT " + tfdir);
+						continue;
+					}
+
+					if (tpw.Rows() != gn) {
+						ReportLn("  TF PROV WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": writer rows=" + IntStr(tpw.Rows()) + " != grid -- prov.bin NOT stored");
+					}
+					else if (!tpw.Save(tfdir)) {
+						ReportLn("  TF PROV WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+						         + ": prov.bin save failed");
+					}
+					else {
+						Vector<Prov::Run> rtv;
+						int rt_rows = 0;
+						String rt_census;
+						ReportLn("  TF PROV sym_id=" + IntStr(id) + " tf=" + tp.name
+						         + " rows=" + IntStr(tpw.Rows()) + " runs=" + IntStr(tpw.Runs().GetCount())
+						         + " " + tpw.Census()
+						         + (Prov::Load(tfdir, rtv, rt_rows, rt_census) && rt_rows == tpw.Rows()
+						            ? " | reload OK" : " | RELOAD FAILED"));
+					}
+					ReportLn("  TF REBUILT sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
+					         + " (" + tp.name + ") rows=" + IntStr(gn)
+					         + " buckets=" + IntStr((int)buckets_total)
+					         + " mixed=" + IntStr((int)buckets_mixed));
+					tf_rebuilt++;
+				}
+			}
+			gi = gj;
+		}
+	} // end else (directory exists)
+	} // end try
+	catch (...) {
+		// Same discipline as ExportToCache: release builds strip typeinfo, the
+		// report line is the only trace. Swallowed so the CLI can still shut
+		// subsystems down and exit -- the audit file records the failure.
+		ReportLn("MERGE EXCEPTION caught -- aborting merge loop");
+	}
+
+	ReportLn("MERGE FINISH merged_syms=" + IntStr(merged) + " skipped=" + IntStr(skipped)
+	         + " patches=" + IntStr(patches_total) + " tf_rebuilt=" + IntStr(tf_rebuilt));
+	if (g_import_report && g_import_report->IsOpen())
+		g_import_report->Close();
+	delete g_import_report;
+	g_import_report = nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -1297,7 +2129,23 @@ static String HstFmtT(int64 epoch) {
 	return Format("%04d-%02d-%02dT%02d:%02dZ", tt.year, tt.month, tt.day, tt.hour, tt.minute);
 }
 
-bool Parse(const String& path, Vector<HstBar>& out, String& info) {
+bool ReadHeader(const String& path, String& sym, int& tf_min) {
+	sym.Clear();
+	tf_min = 0;
+	FileIn in(path);
+	if (!in.IsOpen())
+		return false;
+	byte hdr[96];
+	if (in.Get(hdr, sizeof(hdr)) != (int)sizeof(hdr))
+		return false;
+	for (int i = 68; i < 80 && hdr[i]; i++)
+		sym += (char)hdr[i];
+	tf_min = (int)HstRdU32(hdr + 80);
+	return true;
+}
+
+bool Parse(const String& path, Vector<HstBar>& out, String& info,
+            String* sym_out, int* tf_min_out) {
 	out.Clear();
 	info.Clear();
 
@@ -1413,6 +2261,10 @@ bool Parse(const String& path, Vector<HstBar>& out, String& info) {
 	info += last_t ? HstFmtT(last_t) : String("-");
 	info += " hdr_last=";
 	info += hdr_last > 0 ? HstFmtT(hdr_last) : String("-");
+	if (sym_out)
+		*sym_out = sym;
+	if (tf_min_out)
+		*tf_min_out = tf_min;
 	return out.GetCount() > 0;
 }
 

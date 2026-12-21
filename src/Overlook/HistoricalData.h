@@ -49,6 +49,19 @@ public:
 	void ProcessZip(String path);   // parses CSV entries into cur_ticks
 	void BuildMasterTimeline();     // materializes master_sorted from master_keys
 	void ExportToCache();
+
+	// Phase P3 (server-history layer): overlay parsed MT4 terminal .hst M1
+	// bars onto the imported M1 caches under the approved precedence
+	// (histdata import > server real > staircase synth > empty), restamp the
+	// prov.bin codes, and rebuild every aggregate TF cache of a touched
+	// symbol from the merged M1 layer (buckets mixing origins become
+	// AGG_MIXED; pure-import buckets stay AGG_FROM_REAL_M1). Epoch alignment
+	// between .hst times and cached keys is PROBED per symbol before any
+	// write -- a weak/ambiguous alignment skips the symbol with zero writes.
+	// Writes go straight over the originals (this fork has no rename
+	// primitive and FileOut truncates): sparse coalesced in-place patching
+	// for M1, full sequential rewrite for the TF rebuilds. Idempotent.
+	void MergeServerHistory(const String& hst_dir);
 };
 
 // One parsed MT4 terminal history bar (.hst file). 'v' is whatever tick-volume
@@ -67,7 +80,13 @@ struct HstBar : Moveable<HstBar> {
 // Parse returns false with a diagnostic in 'info' when no plausible bar
 // region is found.
 namespace HstFile {
-	bool Parse(const String& path, Vector<HstBar>& out, String& info);
+	bool Parse(const String& path, Vector<HstBar>& out, String& info,
+	           String* sym_out = NULL, int* tf_min_out = NULL);
+
+	// Header-only facts (symbol char[12] @68, timeframe-minutes u32 @80)
+	// without parsing bar records -- lets a merge sweep triage thousands of
+	// files by touching ~96 bytes each. False when the file cannot be read.
+	bool ReadHeader(const String& path, String& sym, int& tf_min);
 
 	// Walks <dir> for *.hst files, parses each, and writes one result line per
 	// file plus a summary to report_path ("" = console summary only). Returns

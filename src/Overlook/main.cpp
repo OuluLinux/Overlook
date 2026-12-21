@@ -236,12 +236,11 @@ static void ChartDiagRun(const String& spec) {
 	ReleaseLog("DIAG wrote " + out + " rects=" + IntStr(g_diag_candle_rects.GetCount()));
 }
 
-// -hstinfo [<dir>]: inventory MT4 terminal .hst history files (server-history
-// layer phase P1). Pure file IO -- no System init needed, runs and exits.
-// Directory resolution: explicit argument > "hst_dir=" in tmp\overlook.ini >
-// default Weltrade-Demo history folder of the local terminal data root.
-static void HstInfoRun(const String& dir_arg) {
-	String dir = dir_arg;
+// Resolve the MT4 terminal .hst history directory: explicit argument >
+// "hst_dir=" in tmp\overlook.ini > default Weltrade-Demo history folder of
+// the local terminal data root. Shared by -hstinfo (P1) and -merge (P3).
+static String ResolveHstDir(const String& arg) {
+	String dir = arg;
 	if (dir.IsEmpty()) {
 		FileIn ini(GetOverlookFile("overlook.ini"));
 		if (ini.IsOpen()) {
@@ -256,6 +255,13 @@ static void HstInfoRun(const String& dir_arg) {
 	}
 	if (dir.IsEmpty())
 		dir = "C:\\Users\\sblo\\AppData\\Roaming\\MetaQuotes\\Terminal\\92DAB93DBAC329BD7B85E6ED8915F64F\\history\\Weltrade-Demo";
+	return dir;
+}
+
+// -hstinfo [<dir>]: inventory MT4 terminal .hst history files (server-history
+// layer phase P1). Pure file IO -- no System init needed, runs and exits.
+static void HstInfoRun(const String& dir_arg) {
+	String dir = ResolveHstDir(dir_arg);
 	if (!DirectoryExists(dir)) {
 		Cout() << "HSTINFO: directory not found: " << dir << "\n";
 		return;
@@ -293,6 +299,8 @@ GUI_APP_MAIN {
 	String diag_spec;  // -diag "SYM,TF,OUTPUT_FILE" headless chart render diagnostic
 	String hst_dir;    // -hstinfo [<dir>] scan MT4 terminal .hst history files
 	bool hstinfo = false;
+	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
+	bool mergemode = false;
 	const Vector<String>& args = CommandLine();
 	// The pair-based scanner below only inspects args at even walk positions,
 	// so a lone invocation (`Overlook.exe -import`, GetCount()==1) never ran
@@ -304,6 +312,8 @@ GUI_APP_MAIN {
 			Config::import_data = true;
 		if (args[i] == "-hstinfo")
 			hstinfo = true;
+		if (args[i] == "-merge")
+			mergemode = true;
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
 		const String& s = args[i-1];
@@ -332,6 +342,15 @@ GUI_APP_MAIN {
 		else if (s == "-hstinfo") {
 			hst_dir = args[i];
 			hstinfo = true;
+		}
+		else if (s == "-merge") {
+			// Optional directory value; a following flag token (or end of
+			// command line) leaves resolution to the ini/default chain.
+			if (i < args.GetCount() && !args[i].IsEmpty() && args[i][0] != '-') {
+				merge_dir = args[i];
+				i++;
+			}
+			mergemode = true;
 		}
 		else if (s == "-extremumtest") {
 			TestExtremumCache();
@@ -366,6 +385,20 @@ GUI_APP_MAIN {
 			// CLI modes must shut subsystems down explicitly: returning from
 			// GUI_APP_MAIN without Deinit leaves System's job threads running
 			// and the process hangs in at-exit thread joins.
+			GetSystem().Deinit();
+			Thread::ShutdownThreads();
+			return;
+		}
+
+		// Phase P3: overlay MT4 terminal .hst M1 history onto the imported
+		// caches (histdata > server > staircase precedence, prov restamped,
+		// touched aggregate TFs rebuilt with AGG_MIXED reclassification).
+		// Needs the initialized System/MetaTrader symbol tables for mapping,
+		// so it runs after the loader like -import does. Completion signal is
+		// MERGE FINISH in tmp\merge-report.txt (exit-idle family still open).
+		if (mergemode) {
+			HistoricalDataImport hdi;
+			hdi.MergeServerHistory(ResolveHstDir(merge_dir));
 			GetSystem().Deinit();
 			Thread::ShutdownThreads();
 			return;

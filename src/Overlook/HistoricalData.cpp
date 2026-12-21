@@ -2,6 +2,10 @@
 #include <plugin/zip/zip.h>
 #include "Provenance.h"
 
+#ifdef PLATFORM_WIN32
+#include <windows.h>   // sparse-file creation + hardlinks for cache seeding
+#endif
+
 namespace Overlook {
 
 namespace {
@@ -1387,11 +1391,414 @@ static String PathBase(const String& p) {
 // stores open/low/high/vol but NO close column -- CloseBarApply never
 // consumed B.c, so the rebuild folds without it by design.
 // ---------------------------------------------------------------------------
-void HistoricalDataImport::MergeServerHistory(const String& hst_dir) {
+
+// ---- Cache seeding for MT4-only symbols (P3 extension, 2026-12-22) -------
+// Symbols the histdata corpus never carried (broker _i variants, stock/index
+// CFDs -- 98 of 119 at the time of writing) have NO cache dir anywhere, so
+// -merge used to skip them and their graphs stayed blank forever. These
+// helpers materialize a grid-aligned cache skeleton for such a symbol; the
+// merge loop's existing march/restamp/rebuild code then fills it exactly
+// like any corpus symbol's. Sentinel for "no usable epoch offset measured".
+namespace {
+
+const int kSeedNoOffset = INT_MIN;
+
+// Best-effort unlink (seeding replaces artifacts in place when re-skeleton-
+//izing an existing shell dir). Failures are ignored on purpose: the CREATE
+// that follows either truncates over the file or reports its own error.
+void SeedRemoveIfExists(const String& path) {
+#ifdef PLATFORM_WIN32
+	::DeleteFileA(path);
+#else
+	if (FileExists(path))
+		remove(path);
+#endif
+}
+
+// Creates `path` as exactly `bytes` zero bytes with minimal disk usage. On
+// Windows/NTFS the file is extended under an explicit FSCTL_SET_SPARSE: the
+// unallocated hole reads back as zero and consumes no clusters until a
+// patched row dirties it -- a fully-seeded M1 dir would otherwise burn ~450
+// MB of mostly-empty rows PER SYMBOL. Fallback writes real zeros in chunks
+// (correct everywhere, expensive). NOTE 2026-12-22: the HX90 C: volume
+// REJECTED FSCTL_SET_SPARSE (GetLastError 1, invalid function) -- verified
+// with an isolated IOCTL probe -- so on this machine every column lands
+// FULLY ALLOCATED; the one-time report below keeps that cost visible.
+bool SeedCreateSparseZeros(const String& path, int64 bytes) {
+#ifdef PLATFORM_WIN32
+	static bool sparse_warned = false;
+	// FSCTL_SET_SPARSE must be applied EXPLICITLY: creating with just
+	// FILE_ATTRIBUTE_SPARSE_FILE left the attribute unset on this volume
+	// (verified with fsutil sparse queryflag -- every 74.6 MB column landed
+	// fully allocated). Buffered IOCTL right after CREATE_ALWAYS, then extend.
+	HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+	                       FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return false;
+	// 0x0009002E == CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 46, METHOD_BUFFERED,
+	// FILE_ANY_ACCESS) -- spelled out because this TU's windows.h flavor does
+	// not pull in the CTL_CODE machinery.
+	const DWORD ctl = 0x0009002E;   // FSCTL_SET_SPARSE
+	DWORD dummy = 0;
+	if (!DeviceIoControl(h, ctl, NULL, 0, &dummy, sizeof(dummy), &dummy, NULL)
+	    && !sparse_warned) {
+		sparse_warned = true;
+		ReportLn("SEED WARNING: FSCTL_SET_SPARSE rejected (err=" + IntStr((int)GetLastError())
+		         + ") -- value columns will allocate FULLY on this volume;"
+		         " bulk seeding costs ~450 MB/symbol of disk here");
+	}
+	LARGE_INTEGER li;
+	li.QuadPart = bytes;
+	BOOL ok = SetFilePointerEx(h, li, NULL, FILE_BEGIN) && SetEndOfFile(h);
+	CloseHandle(h);
+	return ok != FALSE;
+#else
+	FileOut out(path);
+	if (!out.IsOpen())
+		return false;
+	const int CH = 64 * 1024;
+	Vector<byte> zero(CH);
+	for (int i = 0; i < CH; i++)
+		zero[i] = 0;
+	for (int64 done = 0; done < bytes; ) {
+		int64 remain = bytes - done;
+		int n = (int)(remain < CH ? remain : (int64)CH);
+		out.Put(zero.Begin(), n);
+		done += n;
+	}
+	return true;
+#endif
+}
+
+// Materializes dst from src without copying when possible. Hardlink (Windows)
+// shares the template's bytes at zero cost -- safe ONLY for files no writer
+// ever rewrites in place (the M1 time column: kMergeBufIds excludes buffer 4).
+// Pass allow_link=false where a writer touches the file (TF time columns:
+// MergeRewriteWriter rewrites buffer 4) and take the plain chunked copy.
+bool SeedLinkOrCopy(const String& src, const String& dst, bool allow_link) {
+#ifdef PLATFORM_WIN32
+	if (allow_link) {
+		if (CreateHardLinkA(dst, src, NULL))
+			return true;
+		// fall through: cross-volume / unsupported FS -- copy instead
+	}
+#endif
+	FileIn in(src);
+	if (!in.IsOpen())
+		return false;
+	FileOut out(dst);
+	if (!out.IsOpen())
+		return false;
+	byte buf[1 << 20];
+	for (;;) {
+		int got = in.Get(buf, sizeof(buf));
+		if (got <= 0)
+			break;
+		out.Put(buf, got);
+	}
+	out.Flush();
+	return true;
+}
+
+// Writes a factory-0 DataBridge core.bin for a seeded dir: byte-copy of a
+// known-good template with the two row-count integers poked. Layout verified
+// empirically 2026-12-22 (hexdump diff of filled vs empty-shell caches):
+// fixed 95-byte binary form; LE u32 counted @8, bars @12; every other byte
+// (persistent blocks, label blob, job count, output registration triples) is
+// a structural constant identical across all factory-0 DataBridge cores. The
+// template must satisfy the counted==bars invariant exported caches obey.
+bool SeedWriteCoreBin(const String& dir, const String& template_corebin, int nrows) {
+	FileIn tin(template_corebin);
+	if (!tin.IsOpen())
+		return false;
+	int sz = (int)tin.GetSize();
+	if (sz < 16)
+		return false;
+	Vector<byte> data;
+	data.SetCount(sz);
+	if (tin.Get(data.Begin(), sz) != sz)
+		return false;
+	int c1, c2;
+	memcpy(&c1, data.Begin() + 8, 4);
+	memcpy(&c2, data.Begin() + 12, 4);
+	if (c1 != c2 || c1 <= 0)
+		return false; // template broken or an empty shell -- refuse
+	memcpy(data.Begin() + 8, &nrows, 4);
+	memcpy(data.Begin() + 12, &nrows, 4);
+	FileOut out(AppendFileName(dir, "core.bin"));
+	if (!out.IsOpen())
+		return false;
+	out.Put(data.Begin(), sz);
+	return true;
+}
+
+// Picks the seed template symbol for 'base_pair' (the 6-letter core of the
+// seeded symbol's broker name, e.g. "EURUSD" for "EURUSD_i"): prefers an
+// exact-name healthy twin -- REQUIRED when the pre-measured epoch offset is
+// derived, because price agreement only validates within one instrument
+// family -- and falls back to any prov-backed M1 dir. Geometry templating is
+// family-blind (the time column is the shared synced-timeline grid), so any
+// healthy symbol works for skeleton purposes. Returns -1 when nothing is
+// cacheable yet.
+int FindSeedTemplate(const String& croot, const String& base_pair) {
+	int fallback = -1;
+	for (int id = 0; id < GetSystem().GetSymbolCount(); id++) {
+		String w;
+		String d = FindCacheDir(croot, id, 0, w);
+		if (d.IsEmpty())
+			continue;
+		if (!FileExists(AppendFileName(d, "prov.bin")))
+			continue;   // shell dirs without provenance are not templates
+		if (GetSystem().GetSymbol(id) == base_pair)
+			return id;
+		if (fallback < 0)
+			fallback = id;
+	}
+	return fallback;
+}
+
+// The runtime-exact "<hash>-<arghash>" suffix for one symbol's cache dirs.
+// Asks System::CreateSingle (store_cache=false -- loads only, never stores)
+// what directory CoreIO::GetCacheDirectory computes for this symbol and slices
+// the M1-prefix off it. PURE SUBSTRING SLICING on purpose: hash/arghash can
+// be negative integers whose '-' chars confuse any tokenizing scheme (the
+// concat form is "%d-%d-%d-%d-" + IntStr64 with NO separator between hash and
+// arghash). Reconstructing CombineHash locally would duplicate hashing
+// semantics across files -- one runtime query is the honest source of truth.
+String ResolveRuntimeM1Suffix(int sym_id) {
+	Core* c = GetSystem().CreateSingle(0, sym_id, 0, false);
+	if (!c)
+		return "";
+	CoreIO* cio = dynamic_cast<CoreIO*>(c);
+	if (!cio)
+		return "";
+	String full = cio->GetCacheDirectory();
+	String root = GetOverlookFile("corecache");
+	int rlen = root.GetCount();
+	if (full.GetLength() <= rlen || full.Mid(0, rlen) != root)
+		return "";
+	String rel = full.Mid(rlen);
+	while (rel.GetCount() && (rel[0] == '\\' || rel[0] == '/'))
+		rel = rel.Mid(1);
+	String pre = Format("0-%d-0-", sym_id);
+	if (rel.GetLength() <= pre.GetLength() || rel.Mid(0, pre.GetLength()) != pre)
+		return "";
+	return rel.Mid(pre.GetLength());
+}
+
+// Pre-measures the epoch offset the seeding path applies: one deep corpus
+// candidate, probed with the SAME ShiftCursor/gate discipline as the per-
+// symbol probe, writing nothing. The offset is a property of the terminal->
+// server export path shared by every symbol, so a single clear measurement
+// unlocks all seeds; a weak result disables seeding for THIS run rather than
+// guess (fail-safe: blank graph beats poisoned rows).
+int ProbeSeedOffset(const Vector<HstBar>& bars, const String& time_file, const String& high_file) {
+	enum { NSHIFT = 29 };
+	ShiftCursor probes[NSHIFT];
+	for (int k = 0; k < NSHIFT; k++)
+		if (!probes[k].Open(time_file, high_file))
+			return kSeedNoOffset;
+	for (int bi = 0; bi < bars.GetCount(); bi++) {
+		int64 t = bars[bi].t;
+		double bh = bars[bi].h;
+		for (int k = 0; k < NSHIFT; k++)
+			probes[k].Probe(t + (int64)(k - 14) * 3600, bh);
+	}
+	int64 best_a = 0, second_a = 0;
+	int best_k = -1, best_hits = 0;
+	for (int k = 0; k < NSHIFT; k++) {
+		int64 a = probes[k].agree;
+		if (a > best_a) {
+			second_a = best_a;
+			best_a = a;
+			best_k = k;
+		}
+		else if (a > second_a)
+			second_a = a;
+	}
+	if (best_k >= 0)
+		best_hits = (int)probes[best_k].hits;
+	// Same clear-winner gates as the live per-symbol probe (>= 100 agreeing
+	// minutes, >= 2.5x runner-up, >= half of minute-matches price-agreeing).
+	if (best_a < 100 || 2 * best_a < 5 * second_a || 2 * best_a < best_hits) {
+		ReportLn("SEED OFFSET PROBE WEAK best_agree=" + IntStr((int)best_a)
+		         + " runnerup=" + IntStr((int)second_a) + " -- seeding DISABLED this run");
+		return kSeedNoOffset;
+	}
+	int off_s = (best_k - 14) * 3600;
+	ReportLn("SEED OFFSET measured " + IntStr(off_s / 3600) + "h agree="
+	         + IntStr((int)best_a) + " hits=" + IntStr(best_hits)
+	         + " runnerup=" + IntStr((int)second_a));
+	return off_s;
+}
+
+} // anonymous namespace (seeding helpers)
+
+// Seeds one symbol's cache skeleton. Templated from `template_id` -- a symbol
+// whose dirs were proven healthy this run (prov loaded, rows matched). The
+// caller only invokes this for MISSING or UNHEALTHY targets -- an existing
+// dir here is a runtime shell or inconsistent leftovers, so every artifact is
+// deleted and re-created in place. Returns the shared grid row count, or -1
+// with 'why' filled.
+int HistoricalDataImport::SeedEnsureCaches(const String& croot, int sym_id, int template_id,
+                                           const String& m1_suffix, String& why) {
+	why.Clear();
+	String tmpl = FindCacheDir(croot, template_id, 0, why);
+	if (tmpl.IsEmpty()) {
+		why = "template M1 cache unavailable (" + why + ")";
+		return -1;
+	}
+	FileIn probe(AppendFileName(tmpl, "0-4-0.bin"));
+	if (!probe.IsOpen()) {
+		why = "template time column unreadable";
+		return -1;
+	}
+	int nrows = (int)(probe.GetSize() / (int)sizeof(double));
+	if (nrows <= 0) {
+		why = "template grid empty";
+		return -1;
+	}
+	const int64 vbytes = (int64)nrows * (int64)sizeof(double);
+
+	String cdir = AppendFileName(croot, Format("0-%d-0-%s", sym_id, m1_suffix));
+	RealizeDirectory(cdir);
+	if (!DirectoryExists(cdir)) {
+		why = "cannot create " + cdir;
+		return -1;
+	}
+
+	// Value columns (open/low/high/vol/is_new): sparse zeros -- EMPTY rows
+	// carry no payload, and the patch march dirties exactly what it writes.
+	for (int k = 0; k < 5; k++) {
+		String f = AppendFileName(cdir, Format("%d-%d-%d.bin", 0, kMergeBufIds[k], 0));
+		SeedRemoveIfExists(f);
+		if (!SeedCreateSparseZeros(f, vbytes)) {
+			why = "sparse create failed: " + f;
+			return -1;
+		}
+	}
+	// M1 time column: the synced-timeline grid is IDENTICAL across symbols
+	// and never rewritten in place -- hardlink shares it for free. (If the
+	// shell already held a hardlink to some OTHER symbol's copy of the same
+	// grid, unlinking first keeps exactly one owner per inode either way.)
+	SeedRemoveIfExists(AppendFileName(cdir, "0-4-0.bin"));
+	if (!SeedLinkOrCopy(AppendFileName(tmpl, "0-4-0.bin"),
+	                    AppendFileName(cdir, "0-4-0.bin"), true)) {
+		why = "time column link/copy failed";
+		return -1;
+	}
+	if (!SeedWriteCoreBin(cdir, AppendFileName(tmpl, "core.bin"), nrows)) {
+		why = "core.bin template write failed";
+		return -1;
+	}
+	// Provenance: every row starts EMPTY -- honest until the march proves
+	// otherwise. Reload-audited like every other writer in this pipeline.
+	{
+		Prov::Writer pw;
+		for (int r = 0; r < nrows; r++)
+			pw.Add(PROV_EMPTY);
+		if (!pw.Save(cdir)) {
+			why = "prov.bin save failed";
+			return -1;
+		}
+		Vector<Prov::Run> rt;
+		int rt_rows = 0;
+		String rt_census;
+		bool reload_ok = Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == nrows;
+		ReportLn("SEED PROV M1 sym_id=" + IntStr(sym_id) + " rows=" + IntStr(pw.Rows())
+		         + " runs=" + IntStr(pw.Runs().GetCount()) + " " + pw.Census()
+		         + (reload_ok ? " | reload OK" : " | RELOAD FAILED"));
+		if (!reload_ok) {
+			why = "prov reload failed";
+			return -1;
+		}
+	}
+
+	// Aggregate-TF skeletons: same treatment, EXCEPT the time column is a
+	// real copy (MergeRewriteWriter rewrites buffer 4 there) sized to that
+	// TF's own grid. Missing templates for a period are reported and skipped
+	// -- the rebuild pass tolerates absent TF dirs gracefully.
+	for (int k = 0; k < tf_periods.GetCount(); k++) {
+		TfPeriod& tp = tf_periods[k];
+		String twhy;
+		String ttmpl = FindCacheDir(croot, template_id, tp.tfi, twhy);
+		if (ttmpl.IsEmpty()) {
+			ReportLn("  SEED TF SKIP sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+			         + " (" + tp.name + "): " + twhy);
+			continue;
+		}
+		FileIn tprobe(AppendFileName(ttmpl, "0-4-0.bin"));
+		if (!tprobe.IsOpen()) {
+			ReportLn("  SEED TF SKIP sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+			         + ": template time column unreadable");
+			continue;
+		}
+		int trows = (int)(tprobe.GetSize() / (int)sizeof(double));
+		if (trows <= 0)
+			continue;
+		String tdir = AppendFileName(croot, Format("0-%d-%d-%s", sym_id, tp.tfi, m1_suffix));
+		RealizeDirectory(tdir);
+		if (!DirectoryExists(tdir)) {
+			ReportLn("  SEED TF FAIL sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+			         + ": cannot create " + tdir);
+			continue;
+		}
+		const int64 tvb = (int64)trows * (int64)sizeof(double);
+		bool tf_ok = true;
+		for (int j = 0; j < 5; j++) {
+			String f = AppendFileName(tdir, Format("%d-%d-%d.bin", 0, kMergeBufIds[j], 0));
+			SeedRemoveIfExists(f);
+			if (!SeedCreateSparseZeros(f, tvb)) {
+				ReportLn("  SEED TF FAIL sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+				         + ": sparse create " + f);
+				tf_ok = false;
+				break;
+			}
+		}
+		if (tf_ok) {
+			String tf_time = AppendFileName(tdir, "0-4-0.bin");
+			SeedRemoveIfExists(tf_time);
+			if (!SeedLinkOrCopy(AppendFileName(ttmpl, "0-4-0.bin"), tf_time, false)) {
+				ReportLn("  SEED TF FAIL sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+				         + ": time column copy failed");
+				tf_ok = false;
+			}
+		}
+		if (tf_ok && !SeedWriteCoreBin(tdir, AppendFileName(ttmpl, "core.bin"), trows)) {
+			ReportLn("  SEED TF FAIL sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+			         + ": core.bin write failed");
+			tf_ok = false;
+		}
+		if (tf_ok) {
+			Prov::Writer tpw;
+			for (int r = 0; r < trows; r++)
+				tpw.Add(PROV_EMPTY);
+			if (!tpw.Save(tdir)) {
+				ReportLn("  SEED TF FAIL sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+				         + ": prov.bin save failed");
+				tf_ok = false;
+			}
+		}
+		if (tf_ok) {
+			ReportLn("  SEED TF sym_id=" + IntStr(sym_id) + " tf=" + IntStr(tp.tfi)
+			         + " (" + tp.name + ") rows=" + IntStr(trows) + " skeleton OK");
+		}
+	}
+	return nrows;
+}
+
+void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sym_id) {
 	g_import_report = new FileOut(GetOverlookFile("merge-report.txt"));
 	ReportLn("MERGE START dir=" + hst_dir);
 
 	int merged = 0, skipped = 0, tf_rebuilt = 0, patches_total = 0;
+	// Seeding (P3 extension) lazy state: template symbol id resolved on first
+	// cache-less group; the epoch offset is measured ONCE against the
+	// template's real columns (g_seed_off stays kSeedNoOffset when the gate
+	// rejects it -- every seeded symbol then skips, zero writes).
+	int seed_template_id = -1;
+	int g_seed_off = kSeedNoOffset;
+	bool seed_off_measured = false;
 	const int64 EPOCH1970 = Time(1970, 1, 1).Get();
 
 	try {
@@ -1461,6 +1868,11 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir) {
 		int gi = 0;
 		while (gi < refs.GetCount()) {
 			int id = refs[gi].id;
+			if (only_sym_id >= 0 && id != only_sym_id) {
+				while (gi < refs.GetCount() && refs[gi].id == id)
+					gi++;
+				continue;
+			}
 			int gj = gi;
 			while (gj < refs.GetCount() && refs[gj].id == id)
 				gj++;
@@ -1469,6 +1881,78 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir) {
 
 			String why;
 			String cdir = FindCacheDir(croot, id, 0, why);
+			bool seeded_here = false;
+			// "Needs seeding" is BROADER than "no dir": a runtime -diag or GUI
+			// shell can realize an EMPTY cache dir (CreateSingle ->
+			// GetCacheDirectory realizes it even with nothing stored), and
+			// FindCacheDir happily returns that. Any dir failing the prov+rows
+			// health gate gets re-skeletonized below -- same outcome as no dir.
+			bool needs_seed = only_sym_id < 0 || only_sym_id == id;
+			if (!cdir.IsEmpty()) {
+				Vector<Prov::Run> hr;
+				int hn = 0;
+				String hc;
+				needs_seed = !(Prov::Load(cdir, hr, hn, hc) && hn > 0
+				               && ValueFilesMatchRows(cdir, hn));
+			}
+			if (needs_seed) {
+				// P3 extension: MT4-only symbol the histdata corpus never
+				// carried (or an untrustworthy shell). Materialize the
+				// grid-aligned skeleton from a healthy template and let THIS
+				// run's march fill it; without this branch such symbols stay
+				// blank forever. The canonical runtime dir name always wins --
+				// a stale/ambiguous non-canonical dir may linger untouched.
+				if (seed_template_id < 0) {
+					String base = GetSystem().GetSymbol(id);
+					if (base.GetLength() > 6)
+						base = base.Mid(0, 6);
+					seed_template_id = FindSeedTemplate(croot, base);
+					if (seed_template_id < 0)
+						ReportLn("SEED SKIP sym_id=" + IntStr(id)
+						         + ": no prov-backed template symbol found");
+				}
+				if (seed_template_id >= 0) {
+					String msuf = ResolveRuntimeM1Suffix(id);
+					String swhy;
+					if (msuf.IsEmpty()
+					    || SeedEnsureCaches(croot, id, seed_template_id, msuf, swhy) < 0) {
+						ReportLn("SEED FAIL sym_id=" + IntStr(id) + ": "
+						         + (msuf.IsEmpty() ? "runtime suffix unresolved" : swhy));
+					}
+					else {
+						cdir = AppendFileName(croot, Format("0-%d-0-%s", id, msuf));
+						seeded_here = true;
+						ReportLn("SEED SKELETON sym_id=" + IntStr(id) + " (" + cand.sym
+						         + ") tmpl=" + IntStr(seed_template_id)
+						         + " suffix=" + msuf);
+						if (!seed_off_measured) {
+							// One-time offset pre-measurement against the
+							// TEMPLATE's real time/high columns using this
+							// group's richest candidate. The probe target must
+							// be same-family: FindSeedTemplate preferred the
+							// exact twin for that reason.
+							seed_off_measured = true;
+							String tdir_w;
+							String tdir = FindCacheDir(croot, seed_template_id, 0, tdir_w);
+							Vector<HstBar> mbars;
+							String minfo;
+							struct SB {
+								bool operator()(const HstBar& a, const HstBar& b) const { return a.t < b.t; }
+							};
+							if (tdir.IsEmpty())
+								ReportLn("SEED OFFSET: template dir vanished mid-run -- seeding disabled");
+							else if (!HstFile::Parse(cand.path, mbars, minfo))
+								ReportLn("SEED OFFSET: parse failed -- seeding disabled (" + minfo + ")");
+							else {
+								Sort(mbars, SB());
+								g_seed_off = ProbeSeedOffset(mbars,
+								                             AppendFileName(tdir, "0-4-0.bin"),
+								                             AppendFileName(tdir, "0-2-0.bin"));
+							}
+						}
+					}
+				}
+			}
 			if (cdir.IsEmpty()) {
 				ReportLn("SKIP sym_id=" + IntStr(id) + " (" + cand.sym + ", "
 				         + IntStr(group_n) + " m1 file(s)): " + why);
@@ -1513,63 +1997,77 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir) {
 			// ---- epoch-alignment probe: -14..+14 hour shift cursors, ranked
 			// by PRICE AGREEMENT (minute-hit counts alone are non-discriminating
 			// on the dense 21-pair union timeline -- see ShiftCursor).
-			enum { NSHIFT = 29 };
+			// SEEDED symbols bypass this: their value columns are honest zeros
+			// until patched, so there is nothing to agree ON -- they ride the
+			// one-time pre-measured offset (g_seed_off) instead, and skip with
+			// zero writes when that measurement was weak or missing.
 			String time_file = AppendFileName(cdir, "0-4-0.bin");
 			String high_file = AppendFileName(cdir, "0-2-0.bin");
-			ShiftCursor probes[NSHIFT];
-			bool probe_ok = true;
-			for (int k = 0; k < NSHIFT; k++)
-				if (!probes[k].Open(time_file, high_file))
-					probe_ok = false;
-			if (!probe_ok) {
-				ReportLn("SKIP sym_id=" + IntStr(id) + ": cannot open time/high buffers for probe");
-				skipped++;
-				gi = gj;
-				continue;
-			}
-			for (int bi = 0; bi < bars.GetCount(); bi++) {
-				int64 t = bars[bi].t;
-				double bh = bars[bi].h;
-				for (int k = 0; k < NSHIFT; k++)
-					probes[k].Probe(t + (int64)(k - 14) * 3600, bh);
-			}
-			int best_k = -1;
-			int64 best_a = 0, second_a = 0;
-			for (int k = 0; k < NSHIFT; k++) {
-				int64 a = probes[k].agree;
-				if (a > best_a) {
-					second_a = best_a;
-					best_a = a;
-					best_k = k;
-				}
-				else if (a > second_a)
-					second_a = a;
-			}
-			String tops;
-			for (int k = 0; k < NSHIFT; k++)
-				if (probes[k].hits > 0)
-					tops += Format(" %+dh hit=%d agree=%d dmean=%dppm", k - 14,
-					               (int)probes[k].hits, (int)probes[k].agree,
-					               (int)(probes[k].delta_micro_sum / probes[k].hits));
-			ReportLn("  PROBE sym_id=" + IntStr(id) + " best_agree=" + IntStr((int)best_a)
-			         + " runnerup=" + IntStr((int)second_a) + " |" + tops);
-			// Clear-winner gates on agreement: >= 100 agreeing minutes, >= 2.5x
-			// the runner-up shift, AND at least half of that shift's minute-
-			// matches agreeing on price (rejects coincidental quiet-market
-			// alignment). NB 2.5x, not 3x: the first live run (2026-12-21)
-			// measured EURUSD at 2.88x -- the -7h peak is unambiguous (mean
-			// rel-delta 214 ppm vs >= 791 ppm for EVERY other shift) but DST
-			// blending bleeds ~20k agreements into the adjacent -6h cursor.
-			// The >= 50% rate gate is what keeps false offsets out.
-			int64 best_hits = best_k >= 0 ? probes[best_k].hits : 0;
-			if (best_a < 100 || 2 * best_a < 5 * second_a || 2 * best_a < best_hits) {
+			int off_s = seeded_here ? g_seed_off : kSeedNoOffset;
+			if (seeded_here && off_s == kSeedNoOffset) {
 				ReportLn("SKIP sym_id=" + IntStr(id)
-				         + ": PROBE WEAK -- no clear price-aligned epoch offset, NO WRITES");
+				         + ": seed epoch offset unavailable -- NO WRITES");
 				skipped++;
 				gi = gj;
 				continue;
 			}
-			int off_s = (best_k - 14) * 3600;
+			if (!seeded_here) {
+				enum { NSHIFT = 29 };
+				ShiftCursor probes[NSHIFT];
+				bool probe_ok = true;
+				for (int k = 0; k < NSHIFT; k++)
+					if (!probes[k].Open(time_file, high_file))
+						probe_ok = false;
+				if (!probe_ok) {
+					ReportLn("SKIP sym_id=" + IntStr(id) + ": cannot open time/high buffers for probe");
+					skipped++;
+					gi = gj;
+					continue;
+				}
+				for (int bi = 0; bi < bars.GetCount(); bi++) {
+					int64 t = bars[bi].t;
+					double bh = bars[bi].h;
+					for (int k = 0; k < NSHIFT; k++)
+						probes[k].Probe(t + (int64)(k - 14) * 3600, bh);
+				}
+				int best_k = -1;
+				int64 best_a = 0, second_a = 0;
+				for (int k = 0; k < NSHIFT; k++) {
+					int64 a = probes[k].agree;
+					if (a > best_a) {
+						second_a = best_a;
+						best_a = a;
+						best_k = k;
+					}
+					else if (a > second_a)
+						second_a = a;
+				}
+				String tops;
+				for (int k = 0; k < NSHIFT; k++)
+					if (probes[k].hits > 0)
+						tops += Format(" %+dh hit=%d agree=%d dmean=%dppm", k - 14,
+						               (int)probes[k].hits, (int)probes[k].agree,
+						               (int)(probes[k].delta_micro_sum / probes[k].hits));
+				ReportLn("  PROBE sym_id=" + IntStr(id) + " best_agree=" + IntStr((int)best_a)
+				         + " runnerup=" + IntStr((int)second_a) + " |" + tops);
+				// Clear-winner gates on agreement: >= 100 agreeing minutes, >= 2.5x
+				// the runner-up shift, AND at least half of that shift's minute-
+				// matches agreeing on price (rejects coincidental quiet-market
+				// alignment). NB 2.5x, not 3x: the first live run (2026-12-21)
+				// measured EURUSD at 2.88x -- the -7h peak is unambiguous (mean
+				// rel-delta 214 ppm vs >= 791 ppm for EVERY other shift) but DST
+				// blending bleeds ~20k agreements into the adjacent -6h cursor.
+				// The >= 50% rate gate is what keeps false offsets out.
+				int64 best_hits = best_k >= 0 ? probes[best_k].hits : 0;
+				if (best_a < 100 || 2 * best_a < 5 * second_a || 2 * best_a < best_hits) {
+					ReportLn("SKIP sym_id=" + IntStr(id)
+					         + ": PROBE WEAK -- no clear price-aligned epoch offset, NO WRITES");
+					skipped++;
+					gi = gj;
+					continue;
+				}
+				off_s = (best_k - 14) * 3600;
+			}
 
 			// ---- apply: ONE ordered march over the timeline rows. Decisions
 			// read the PRE-merge provenance (runs) and write patched rows

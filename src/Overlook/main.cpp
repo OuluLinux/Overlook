@@ -302,6 +302,7 @@ GUI_APP_MAIN {
 	bool hstinfo = false;
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
+	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
 	const Vector<String>& args = CommandLine();
 	// The pair-based scanner below only inspects args at even walk positions,
 	// so a lone invocation (`Overlook.exe -import`, GetCount()==1) never ran
@@ -352,6 +353,10 @@ GUI_APP_MAIN {
 				i++;
 			}
 			mergemode = true;
+		}
+		else if (s == "-mergesym") {
+			merge_sym = ScanInt(args[i]);
+			i++;
 		}
 		else if (s == "-extremumtest") {
 			TestExtremumCache();
@@ -414,7 +419,7 @@ GUI_APP_MAIN {
 		// MERGE FINISH in tmp\merge-report.txt (exit-idle family still open).
 		if (mergemode) {
 			HistoricalDataImport hdi;
-			hdi.MergeServerHistory(ResolveHstDir(merge_dir));
+			hdi.MergeServerHistory(ResolveHstDir(merge_dir), merge_sym);
 			GetSystem().Deinit();
 			Thread::ShutdownThreads();
 			return;

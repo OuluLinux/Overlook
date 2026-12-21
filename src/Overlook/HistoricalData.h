@@ -2,8 +2,16 @@
 #define _Overlook_HistoricalData_h_
 
 #include "Common.h"
+#include "Provenance.h"
 
 namespace Overlook {
+
+// One parsed MT4 terminal history bar (.hst file). 'v' is whatever tick-volume
+// value the terminal stored (small integers on Weltrade), NOT traded volume.
+struct HstBar : Moveable<HstBar> {
+	int64 t;             // epoch seconds
+	double o, h, l, c, v;
+};
 
 class HistoricalDataImport {
 public:
@@ -61,14 +69,25 @@ public:
 	// Writes go straight over the originals (this fork has no rename
 	// primitive and FileOut truncates): sparse coalesced in-place patching
 	// for M1, full sequential rewrite for the TF rebuilds. Idempotent.
-	void MergeServerHistory(const String& hst_dir);
-};
+	// only_sym_id >= 0 restricts the whole sweep to that one symbol (used
+	// for staged verification of the seeding path).
+	void MergeServerHistory(const String& hst_dir, int only_sym_id = -1);
 
-// One parsed MT4 terminal history bar (.hst file). 'v' is whatever tick-volume
-// value the terminal stored (small integers on Weltrade), NOT traded volume.
-struct HstBar : Moveable<HstBar> {
-	int64 t;             // epoch seconds
-	double o, h, l, c, v;
+private:
+	// P3 seeding (MT4-only symbols): materialize grid-aligned cache dirs
+	// (M1 + every supported aggregate TF) for a symbol that carries none,
+	// templated from a known-good symbol of the same factory. Value columns
+	// are created as sparse zero files (NTFS holes read as zero and consume
+	// no clusters until a patch dirties them); the M1 time column is
+	// HARDLINKED to the template's -- identical across symbols by the
+	// hole-free synced-timeline invariant, and never rewritten in place
+	// (kMergeBufIds excludes buffer 4). TF time columns are COPIED because
+	// the aggregate rewriter does touch buffer 4. core.bin is a template
+	// byte-copy with the two row-count integers poked; prov.bin is written
+	// all-EMPTY. Member function: needs the private tf_periods table.
+	// Returns the row count, or -1 with 'why' filled.
+	int SeedEnsureCaches(const String& croot, int sym_id, int template_id,
+	                     const String& m1_suffix, String& why);
 };
 
 // Version-tolerant reader for MT4 terminal .hst files (observed layout

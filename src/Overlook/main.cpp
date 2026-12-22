@@ -3,6 +3,7 @@
 #include "CodecSPI.h"
 #include "L1WindowCache.h"   // storage-v2 P4: -l1bench headless verification
 #include "CacheV2.h"         // storage-v2 P3 #23: -v2rt round-trip verification
+#include "SubM1Store.h"      // storage-v2 P5 #27: -subm1bench class-B store verification
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -878,6 +879,8 @@ GUI_APP_MAIN {
 	Vector<String> v2audit_tokens; // optional [root-dir] token after -v2audit
 	bool l1wiremode = false;       // -l1wire real-consumer L1 wiring harness (P4 #26)
 	Vector<String> l1wire_tokens;  // optional [rows] token after -l1wire
+	bool subm1benchmode = false;   // -subm1bench class-B store verification (P5 #27)
+	Vector<String> subm1bench_tokens; // optional [rows] token after -subm1bench
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -930,6 +933,12 @@ GUI_APP_MAIN {
 			l1wiremode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				l1wire_tokens.Add(args[j]);
+		}
+		// -subm1bench optional [rows] token, same collection pattern
+		if (args[i] == "-subm1bench") {
+			subm1benchmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				subm1bench_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -1019,6 +1028,12 @@ GUI_APP_MAIN {
 	// Storage-v2 P4 task #26: real-consumer L1 wiring verification harness.
 	if (l1wiremode) {
 		V2WireRun(l1wire_tokens);
+		return;
+	}
+
+	// Storage-v2 P5 task #27: class-B sub-M1 store verification harness.
+	if (subm1benchmode) {
+		SubM1BenchRun(subm1bench_tokens);
 		return;
 	}
 

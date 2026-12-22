@@ -2,6 +2,8 @@
 #include "CodecSPI.h"     // P3 Task #22: Codec SPI for compressed value column storage
 #include "CacheV2.h"      // P3 Task #23: block-boundary index sidecars + reader path
 #include "L1WindowCache.h"// P4 Task #26: L1 tier the wired page-in path serves through
+#include "SubM1Store.h"   // P5 Task #27: CacheRowWriter relocated here (shared writer)
+                          // + class-B layout contract / day stamps / -subm1bench
 
 // ============================================================================
 // Storage-v2 P3 Task #22: Hardcoded symbol→point-scale table per Seppo directive 
@@ -616,168 +618,11 @@ void FoldBarIntoBar(AggBar& d, const AggBar& s) {
 // full tick stream never resides in RAM.
 // ---------------------------------------------------------------------------
 
-struct CacheRowWriter {
-	static const int CH = 1 << 16;   // rows per chunk (~0.5 MB per buffer)
-	FileOut f[6];                    // buffer order: open, low, high, vol, time, new
-	double col[6][CH];
-	int fill;
-	long long written;               // rows flushed to disk
-	bool ok;
+// struct CacheRowWriter MOVED to SubM1Store.h (storage-v2 P5 task #27,
+// D-P5-27-1): shared by the import pipeline below and the S1 recorder
+// daemon; class-B column-role contract documented in that header. The
+// include sits at the top of this file.
 
-	// Storage-v2 P3 Task #22: Compressed block encoding integration point.
-	// Each flush will encode columns using selected default codec (bitmapvarint from P2 benchmark).
-	ColumnCodec* codec;                // Selected via CodecRegistry::ByName("bitmapvarint") recommendation
-	
-	// Quantization parameters set during construction based on symbol metadata lookup.
-	int64    point_scale;             // Multiply raw price by this → integer units
-	String   sym_name_for_logging;    // For warning messages when detection deviates
-
-	// Storage-v2 P3 task #23: sequential blob layout bookkeeping. Compressed
-	// files stack blobs from offset 0 with NO Seek ever again (the old
-	// Seek(base*8) desynchronized after chunk 1 because blob lengths vary);
-	// pos[j] tracks each file's append frontier, ents[j] collects the
-	// block-boundary entries persisted as ".bin.idx" sidecars by ~CacheRowWriter.
-	// The TIME buffer (j == kTimeBuf) stays raw fixed-width f64 ALWAYS -- §3:
-	// time is shared-grid metadata, never payload.
-	static const int kTimeBuf = 4;
-	String   fpath[6];                // full path per value file (sidecar derivation)
-	long long pos[6];                 // next append byte offset per file
-	Vector<V2IdxEntry> ents[6];       // per-file block index (compressed bufs only)
-
-	explicit CacheRowWriter(const String& dir, ColumnCodec* c = nullptr,
-	                         int64 scale = 100000, const String& name = "") :
-	    fill(0), written(0), ok(true), codec(c), point_scale(scale),
-	    sym_name_for_logging(name) {
-
-		for (int j = 0; j < 6; j++)
-			pos[j] = 0;
-
-		for (int j = 0; j < 6; j++) {
-			String file = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
-			fpath[j] = file;
-			if (!f[j].Open(file))
-				ok = false;
-		}
-
-		// TASK #23 FIX (safety gate): NO auto codec creation here. A nullptr
-		// codec means legacy raw-f64 writes -- the compress_v2=false gate at
-		// both construction sites depends on this staying nullptr. The previous
-		// version silently replaced nullptr with bitmapvarint, which would have
-		// compressed every import regardless of the config flag (nothing could
-		// read those files back before task #23 landed).
-
-		// Log initialization state with context about which symbol/scale being used.
-		if (!sym_name_for_logging.IsEmpty()) {
-			String mode = codec ? String("compressed") : String("legacy-raw-f64");
-			LOG("CacheRowWriter initialized: sym=" + sym_name_for_logging +
-			    " scale=x" + IntStr(point_scale) +
-			    " codec=" + String(codec ? codec->Name() : "(none)") +
-			    " mode=" + mode);
-		}
-	}
-
-	~CacheRowWriter() {
-		// Persist sidecar indexes ONLY for a fully successful compressed run
-		// (task #23). A failed/partial run leaves NO sidecar => readers treat
-		// the directory as legacy; the ok flag already surfaces the failure at
-		// import level. Half-indexed stores are worse than none: refuse by
-		// omission rather than publish an index that lies.
-		if (!codec || !ok || written <= 0)
-			return;
-		for (int j = 0; j < 6; j++) {
-			if (j == kTimeBuf || ents[j].IsEmpty())
-				continue;
-			if (!WriteV2Index(V2IndexPathOf(fpath[j]), point_scale, ents[j]))
-				Cout() << "ERROR: V2 index write failed sym=" + sym_name_for_logging +
-				       " file=" + fpath[j] + "\n";
-		}
-	}
-
-	void Add(double o, double l, double h, double v, double t, double is_new) {
-		col[0][fill] = o;
-		col[1][fill] = l;
-		col[2][fill] = h;
-		col[3][fill] = v;
-		col[4][fill] = t;
-		col[5][fill] = is_new;
-		if (++fill == CH)
-			Flush();
-	}
-
-	void Flush() {
-		if (!ok || !fill)
-			return;
-
-		long long base = written;
-		
-		// Storage-v2 P3 Task #22 COMPLETION: Implementing f64→int64 conversion + encoding pipeline
-		// per Seppo clarification (2026-12-22 evening). Each column converted through point-scale multiplication
-		// BEFORE calling EncodeBlock() on codec interface operating over int64 series exclusively.
-		
-		bool use_compression = (codec != nullptr); // Fall back to legacy path if no codec available
-		
-		if (use_compression) {
-			// TASK #23 sequential blob append: NO Seek on compressed files --
-			// blobs stack from offset 0 and pos[j] tracks each file's frontier
-			// (the old Seek(base*sizeof(double)) desynchronized after chunk 1
-			// because blob lengths vary with data entropy).
-			for (int j = 0; j < 6; j++) {
-				if (j == kTimeBuf) {
-					// §3 contract: the time column stays raw shared-grid f64
-					// forever -- fixed-width Seek+Put exactly like legacy.
-					f[j].Seek(base * sizeof(double));
-					f[j].Put(col[j], fill * sizeof(double));
-					continue;
-				}
-
-				// Quantize with ROUNDING (task #23 fix): plain truncation lost
-				// a unit whenever col*scale landed a hair below an integer tick
-				// in floating point (e.g. 108370.9999999 -> 108370 = 1e-5 price
-				// error). Round-half-away-from-zero, no libm dependency games.
-				Vector<int64> quantized(fill);
-				for (int i = 0; i < fill; i++) {
-					double s = col[j][i] * (double)point_scale;
-					quantized[i] = (int64)(s >= 0 ? s + 0.5 : s - 0.5);
-				}
-
-				CodecBlob encoded_blob;
-				if (!codec->EncodeBlock(quantized.Begin(), fill, encoded_blob)) {
-					ok = false;
-					Cout() << "ERROR: Codec encode failed for sym=" + sym_name_for_logging +
-					       " buffer=" + IntStr(j) + " rows=" + IntStr(fill) + "\n";
-					break;
-				}
-
-				// Block-boundary index entry (offset/len/rows) then the blob
-				// bytes themselves; the sidecar materializes in ~CacheRowWriter.
-				V2IdxEntry e((long long)pos[j], (long long)encoded_blob.Size(), fill);
-				ents[j].Add(e);
-				pos[j] += encoded_blob.Size();
-
-				// Disk boundary: put moves BYTES; Vector<unsigned> elements are
-				// 4 bytes wide -- pack via ExtractBytes or the stream corrupts
-				// (trap documented on CodecBlob::ExtractBytes, hit in #23 build 1).
-				Vector<unsigned char> pack;
-				encoded_blob.ExtractBytes(pack);
-				f[j].Put(pack.Begin(), pack.GetCount());
-			}
-
-			written += fill;
-			fill = 0;
-		} else {
-			// Legacy raw f64 write path preserved as fallback ensuring zero regression risk.
-			for (int j = 0; j < 6; j++) {
-				f[j].Seek(base * sizeof(double));
-				f[j].Put(col[j], fill * sizeof(double));
-			}
-			
-			written += fill;
-			fill = 0;
-		}
-	}
-
-	long long Rows() const { return written + fill; }
-};
 
 // ============================================================================
 // Storage-v2 P3 task #23: -v2rt headless round-trip harness (declared in

@@ -65,6 +65,8 @@ file
 	L1WindowCache.cpp,
 	CacheV2.h,
 	CacheV2.cpp,
+	SubM1Store.h,
+	SubM1Store.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

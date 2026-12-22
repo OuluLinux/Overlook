@@ -37,6 +37,14 @@ namespace Overlook {
 //                                  several origins (import/server/synth)
 //   6 PROV_SERVER_REAL_NATIVE_TF  higher-TF row straight from an .hst file
 //                                  (native TF), not aggregated at all
+//   7 PROV_S1_REAL_TICK          sub-M1 class-B row folded from a live tick
+//                                  stream by the S1 recorder (P5, D5 retention:
+//                                  kept losslessly forever -- training corpus)
+//   8 PROV_S1_SIMULATED          simulated/backfilled sub-M1 row (D15 ladder):
+//                                  capped + regenerable, ALWAYS marked, never
+//                                  indistinguishable from real ticks (D6)
+// Codes are STABLE -- appending only, never reorder. kProvCodeBuckets below
+// must grow in lockstep with new codes.
 // ---------------------------------------------------------------------------
 
 enum ProvCode {
@@ -47,7 +55,12 @@ enum ProvCode {
 	PROV_AGG_FROM_REAL_M1      = 4,
 	PROV_AGG_MIXED             = 5,
 	PROV_SERVER_REAL_NATIVE_TF = 6,
+	PROV_S1_REAL_TICK          = 7,   // P5 #27: real recorded sub-M1 second
+	PROV_S1_SIMULATED          = 8,   // P5 #27: simulated/backfilled second
 };
+
+// Highest bucket the census/Load totals arrays cover (slack past last code).
+const int kProvCodeBuckets = 12;
 
 // Human-readable name; "UNKNOWN(n)" outside the table above.
 const char* ProvCodeName(int code);

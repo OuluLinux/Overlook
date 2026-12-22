@@ -19,6 +19,8 @@ const char* ProvCodeName(int code) {
 	case PROV_AGG_FROM_REAL_M1:       return "AGG_FROM_REAL_M1";
 	case PROV_AGG_MIXED:              return "AGG_MIXED";
 	case PROV_SERVER_REAL_NATIVE_TF:  return "SERVER_REAL_NATIVE_TF";
+	case PROV_S1_REAL_TICK:           return "S1_REAL_TICK";
+	case PROV_S1_SIMULATED:           return "S1_SIMULATED";
 	default:                          return "UNKNOWN";
 	}
 }
@@ -65,16 +67,16 @@ bool Writer::Save(const String& cache_dir) const {
 }
 
 String Writer::Census() const {
-	int totals[8] = {0}; // codes are dense 0..6; one slot of slack for safety
+	int totals[kProvCodeBuckets] = {0}; // dense codes + slack (bump together)
 	long long grand = 0;
 	for (int i = 0; i < runs.GetCount(); i++) {
 		int c = runs[i].code;
-		if (c >= 0 && c < 8)
+		if (c >= 0 && c < kProvCodeBuckets)
 			totals[c] += runs[i].count;
 		grand += runs[i].count;
 	}
 	String s;
-	for (int c = 0; c < 8; c++) {
+	for (int c = 0; c < kProvCodeBuckets; c++) {
 		if (!totals[c])
 			continue;
 		if (!s.IsEmpty())
@@ -125,14 +127,14 @@ bool Load(const String& cache_dir, Vector<Run>& out, int& n_rows, String& census
 	n_rows = (int)hdr[2];
 
 	// Rebuild the census from the loaded runs (same string form as Writer).
-	int totals[8] = {0};
+	int totals[kProvCodeBuckets] = {0};
 	for (int i = 0; i < out.GetCount(); i++) {
 		int c = out[i].code;
-		if (c >= 0 && c < 8)
+		if (c >= 0 && c < kProvCodeBuckets)
 			totals[c] += out[i].count;
 	}
 	bool any = false;
-	for (int c = 0; c < 8; c++) {
+	for (int c = 0; c < kProvCodeBuckets; c++) {
 		if (!totals[c])
 			continue;
 		if (any)

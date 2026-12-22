@@ -47,8 +47,41 @@ public:
 	// Task 17: enumerate terminal roots, rank by completeness (estimated M1
 	// bars desc, freshness tiebreak), print the table to stdout and write the
 	// audit stream to report_path ("" = console only). do_liveness gates the
-	// two TCP probes so offline/headless contexts can skip them.
+	// two TCP probes so offline/headless contexts can skip them. The report
+	// footer carries the saved registry state (task 18) so every scan shows
+	// what is confirmed and which venue is the explicit default.
 	static void ScanAndReport(const String& report_path, bool do_liveness = true);
+
+	// ---- Task 18: confirm-once registry + explicit default broker --------
+	// Persistence lives in tmp\overlook.ini next to the hst_dir/start_time
+	// keys (flat key=value lines, ResolveHstDir precedent). Keys:
+	//   venue_count=<N>
+	//   venue.<i>.hash=<32-hex MT terminal id>
+	//   venue.<i>.provider=<history provider folder, may be empty>
+	//   venue.<i>.name=<user-chosen display label>
+	//   default_venue=<hash>          (must reference a CONFIRMED entry)
+	// Every mutation refuses with a NAMED reason instead of improvising --
+	// the same doctrine as order routing (doc §10 D12: no silent reroute, no
+	// implicit preference tiebreaks).
+	struct Entry : Moveable<Entry> {   // relocation-tag convention applies to EVERY
+		String hash, provider, name;   // Vector element type in this fork (build-proven)
+	};
+	static Vector<Entry> Load();
+	static String GetDefault();       // "" when unset/unresolvable
+	static bool Confirm(const String& hash, const String& provider, const String& name, String& why);
+	static bool Unconfirm(const String& hash, String& why);   // clears default if it was set
+	static bool SetDefault(const String& hash, String& why);  // requires confirmed entry
+	static bool UnsetDefault(String& why);
+	static String RegistryDump();     // human block: entries + default marker
+	static int64 NowEpoch();          // wall-clock seconds, for ops-log lines
+	static String FormatEpoch(int64 epoch); // UTC-style ISO label shared with ops log
+
+private:
+	static String IniPath();          // GetOverlookFile("overlook.ini")
+	static String GetDefaultRaw();    // default_venue key verbatim, no validity check
+	static bool ValidHash(const String& s);
+	static bool SafeField(const String& s);   // no '=' CR LF control chars
+	static bool RewriteIni(const Vector<Entry>& entries, const String& def_hash);
 
 private:
 	struct RootScan : Moveable<RootScan> {   // same relocation-tag convention as TfPeriod above

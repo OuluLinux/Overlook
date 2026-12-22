@@ -6,6 +6,8 @@
 #endif
 
 #include <cstdio>
+#include <cstring>
+#include <ctime>   // NowEpoch POSIX branch
 
 namespace Overlook {
 
@@ -140,7 +142,7 @@ static String ReadOriginTxt(const String& path) {
 	return TrimWs(out);
 }
 
-static String EpochFmtT(int64 epoch) {
+String VenueRegistry::FormatEpoch(int64 epoch) {
 	if (epoch <= 0)
 		return "-";
 	// Time epoch arithmetic saturates at int range (year 2038 problem); all
@@ -397,8 +399,8 @@ void VenueRegistry::ScanAndReport(const String& report_path, bool do_liveness) {
 		line += PadR(v.provider.IsEmpty() ? "(none)" : v.provider, 17);
 		line += PadR(IntStr(v.m1_files), 6);
 		line += PadR(I64s(v.est_m1_bars), 10);
-		line += PadR(EpochFmtT(v.newest_bar_epoch), 22);
-		line += PadR(EpochFmtT(v.newest_mtime), 22);
+		line += PadR(FormatEpoch(v.newest_bar_epoch), 22);
+		line += PadR(FormatEpoch(v.newest_mtime), 22);
 		line += PadR(v.rpc_live ? "LIVE" : "-", 5);
 		line += PadR(v.fs_live  ? "LIVE" : "-", 5);
 		line += v.install_path.IsEmpty() ? "?" : v.install_path;
@@ -412,6 +414,9 @@ void VenueRegistry::ScanAndReport(const String& report_path, bool do_liveness) {
 		txt += "# est bars use size/(60B stride)+header offset 148 (ranking estimate; exact counts via -hstinfo)\n";
 		txt += "# liveness probes are host-global (:42000 RPC / :42100 file-server; servers.ini is binary-unparsable)\n";
 		txt += "# newestBar '-' = tail-record probe failed or preallocated-zero tail; newestFileMT always from fs metadata\n";
+		// Registry state rides along in EVERY scan report so the confirm-once
+		// flow never needs a separate glance at the ini (task 18).
+		txt += RegistryDump();
 
 		Cout() << txt;
 		if (!report_path.IsEmpty()) {
@@ -425,6 +430,367 @@ void VenueRegistry::ScanAndReport(const String& report_path, bool do_liveness) {
 			}
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Task 18: confirm-once registry + explicit default broker
+// ---------------------------------------------------------------------------
+
+String VenueRegistry::IniPath() {
+	return GetOverlookFile("overlook.ini");
+}
+
+int64 VenueRegistry::NowEpoch() {
+#ifdef PLATFORM_WIN32
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);   // classic Win32 name; this fork's windows.h flavor does not expose the AsFILETIME macro variant
+	return FileTimeToEpoch(ft);
+#else
+	return (int64)time(NULL);
+#endif
+}
+
+bool VenueRegistry::ValidHash(const String& s) {
+	// MetaQuotes terminal ids are exactly 32 hex chars (both live installs
+	// verified 2026-12-22). Anything else is a typo or injection attempt --
+	// refuse by name rather than guessing intent.
+	if (s.GetCount() != 32)
+		return false;
+	for (int i = 0; i < 32; i++) {
+		char c = s[i];
+		bool hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+		if (!hex)
+			return false;
+	}
+	return true;
+}
+
+bool VenueRegistry::SafeField(const String& s) {
+	// Values land in flat key=value lines parsed by Split(line,'=') with a
+	// strict two-part expectation (ResolveHstDir precedent), so '=' would
+	// corrupt the record; CR/LF/control bytes would break line framing.
+	for (int i = 0; i < s.GetCount(); i++) {
+		char c = s[i];
+		if (c == '=' || c == '\r' || c == '\n' || (byte)c < 32)
+			return false;
+	}
+	return true;
+}
+
+namespace {
+
+// Split one ini line into key/value at the FIRST '='. Hand-rolled scan rather
+// than String::Find overloads -- this fork's exact Find signature set was not
+// verified and a manual loop has zero API surface. Values cannot contain '='
+// per SafeField on the write side; a stray '=' in a hand-edited file simply
+// stays part of the value here (first-= splits, rest joins nothing).
+bool SplitIniLine(const String& line, String& key, String& val) {
+	int eq = -1;
+	for (int i = 0; i < line.GetCount(); i++)
+		if (line[i] == '=') { eq = i; break; }
+	if (eq <= 0)
+		return false;
+	key = line.Mid(0, eq);
+	val = line.Mid(eq + 1);
+	return true;
+}
+
+bool StartsWith(const String& s, const char* prefix) {
+	int n = (int)strlen(prefix);
+	if (s.GetCount() < n)
+		return false;
+	return memcmp(s.Begin(), prefix, n) == 0;
+}
+
+bool IsVenueKey(const String& key) {
+	// Matches venue_count, default_venue and venue.<i>.<field> alike.
+	return key == "venue_count" || key == "default_venue" || StartsWith(key, "venue.");
+}
+
+}
+
+Vector<VenueRegistry::Entry> VenueRegistry::Load() {
+	Vector<Entry> out;
+	FileIn in(IniPath());
+	if (!in.IsOpen())
+		return out;   // no ini yet == empty registry, not an error
+
+	struct Rec : Moveable<Rec> { int idx; String hash, provider, name; };   // tag required for Vector-element status (see Entry)
+	Vector<Rec> recs;
+	while (!in.IsEof()) {
+		String line = in.GetLine();
+		if (line.IsEmpty())
+			continue;
+		String key, val;
+		if (!SplitIniLine(line, key, val))
+			continue;
+		if (!StartsWith(key, "venue."))
+			continue;   // default_venue & friends are handled by GetDefault/RewriteIni
+		// venue.<i>.<field>
+		Vector<String> parts = Split(key, '.');
+		if (parts.GetCount() != 3)
+			continue;
+		int idx = ScanInt(parts[1]);
+		if (idx < 0)
+			continue;
+		while (recs.GetCount() <= idx) {
+			Rec r;
+			r.idx = recs.GetCount();
+			recs.Add(r);   // Rec is POD-ish (String members only): copy-add safe
+		}
+		Rec& r = recs[idx];
+		if      (parts[2] == "hash")     r.hash = val;
+		else if (parts[2] == "provider") r.provider = val;
+		else if (parts[2] == "name")     r.name = val;
+	}
+
+	// Numeric order over index order (file order should already match, but a
+	// hand-edited ini must not reorder venues silently).
+	for (int a = 1; a < recs.GetCount(); a++) {
+		Rec cur = recs[a];
+		int b = a - 1;
+		while (b >= 0 && recs[b].idx > cur.idx) {
+			recs[b + 1] = recs[b];
+			b--;
+		}
+		recs[b + 1] = cur;
+	}
+
+	for (int i = 0; i < recs.GetCount(); i++) {
+		if (recs[i].hash.IsEmpty())
+			continue;   // half-written records are skipped, not propagated
+		Entry& e = out.Add();   // repo fill idiom; Entry itself is copy-safe anyway
+		e.hash = recs[i].hash;
+		e.provider = recs[i].provider;
+		e.name = recs[i].name;
+	}
+	// Dangling default (hash not among entries) is surfaced by RegistryDump
+	// and dropped on the next rewrite -- never silently re-pointed anywhere.
+	return out;
+}
+
+String VenueRegistry::GetDefaultRaw() {
+	String def;
+	FileIn in(IniPath());
+	if (in.IsOpen()) {
+		while (!in.IsEof()) {
+			String key, val;
+			if (!SplitIniLine(in.GetLine(), key, val))
+				continue;
+			if (key == "default_venue")
+				def = val;
+		}
+	}
+	return def;
+}
+
+String VenueRegistry::GetDefault() {
+	String def = GetDefaultRaw();
+	if (def.IsEmpty())
+		return String();
+	// A default that references a non-confirmed/unknown venue resolves to ""
+	// (named refusal doctrine): consumers must never act on a dangling pick.
+	Vector<Entry> es = Load();
+	for (int i = 0; i < es.GetCount(); i++)
+		if (es[i].hash == def)
+			return def;
+	return String();
+}
+
+bool VenueRegistry::RewriteIni(const Vector<Entry>& entries, const String& def_hash) {
+	// Read-modify-write of the WHOLE ini: unrelated keys (start_time, hst_dir,
+	// email_* ...) are preserved byte-for-byte; only venue-managed keys are
+	// replaced. This fork has no file-rename primitive (memory catalog), so
+	// atomicity via copy-and-move is unavailable -- the window is one small
+	// text file rewritten synchronously by a headless CLI pass that runs
+	// before any System threads exist. Documented risk accepted for v1.
+	String path = IniPath();
+	Vector<String> keep;
+	FileIn in(path);
+	if (in.IsOpen()) {
+		while (!in.IsEof()) {
+			String line = in.GetLine();
+			String key, val;
+			if (SplitIniLine(line, key, val) && IsVenueKey(key))
+				continue;   // stale managed key -- dropped, fresh block appended below
+			keep.Add(line);
+		}
+	}
+
+	String block;
+	block += Format("venue_count=%d\n", entries.GetCount());
+	for (int i = 0; i < entries.GetCount(); i++) {
+		block += "venue." + IntStr(i) + ".hash="     + entries[i].hash     + "\n";
+		block += "venue." + IntStr(i) + ".provider=" + entries[i].provider + "\n";
+		block += "venue." + IntStr(i) + ".name="     + entries[i].name     + "\n";
+	}
+	// Default survives rewrites ONLY while it references a confirmed entry --
+	// a dangling pick is dropped here with the same named-reason doctrine
+	// SetDefault enforces on the way IN (no silent re-pointing anywhere).
+	if (!def_hash.IsEmpty()) {
+		bool valid = false;
+		for (int i = 0; i < entries.GetCount(); i++)
+			if (entries[i].hash == def_hash) { valid = true; break; }
+		if (valid)
+			block += "default_venue=" + def_hash + "\n";
+	}
+
+	FileOut fo(path);   // truncates on open; see read-modify-write note above
+	if (!fo.IsOpen())
+		return false;
+	for (int i = 0; i < keep.GetCount(); i++) {
+		fo.Put(keep[i].Begin(), keep[i].GetCount());
+		fo.Put("\n", 1);
+	}
+	fo.Put(block.Begin(), block.GetCount());
+	fo.Close();
+	return true;
+}
+
+bool VenueRegistry::Confirm(const String& hash_in, const String& provider, const String& name_in, String& why) {
+	why.Clear();
+	String hash;
+	for (int i = 0; i < hash_in.GetCount(); i++) {
+		char c = hash_in[i];
+		hash += (char)((c >= 'a' && c <= 'f') ? c - 32 : c);   // normalize to upper
+	}
+	if (!ValidHash(hash)) {
+		why = "invalid terminal id '" + hash_in + "' (expected 32 hex chars -- copy it from the -venues scan table)";
+		return false;
+	}
+	if (!SafeField(provider) || !SafeField(name_in)) {
+		why = "provider/name contains characters illegal in ini fields ('=', CR, LF or control bytes)";
+		return false;
+	}
+
+	Vector<Entry> es = Load();
+	String def = GetDefaultRaw();   // preserved across the rewrite unless invalidated
+	int slot = -1;
+	for (int i = 0; i < es.GetCount(); i++)
+		if (es[i].hash == hash) { slot = i; break; }
+
+	if (slot >= 0) {
+		// Re-confirm updates fields; empty inputs keep what was there.
+		if (!provider.IsEmpty()) es[slot].provider = provider;
+		if (!name_in.IsEmpty())  es[slot].name = name_in;
+	} else {
+		Entry& e = es.Add();
+		e.hash = hash;
+		e.provider = provider;
+		// Display-name fallback chain: given name > provider > hash prefix.
+		e.name = !name_in.IsEmpty() ? name_in
+		       : !provider.IsEmpty() ? provider
+		       : hash.Mid(0, 8);
+	}
+	if (!RewriteIni(es, def)) {
+		why = "cannot write registry to " + IniPath();
+		return false;
+	}
+	return true;
+}
+
+bool VenueRegistry::Unconfirm(const String& hash_in, String& why) {
+	why.Clear();
+	String hash;   // fresh-string build; see SetDefault for the aliasing-bug note
+	for (int i = 0; i < hash_in.GetCount(); i++) {
+		char c = hash_in[i];
+		hash += (char)((c >= 'a' && c <= 'f') ? c - 32 : c);
+	}
+	if (!ValidHash(hash)) {
+		why = "invalid terminal id '" + hash_in + "' (expected 32 hex chars)";
+		return false;
+	}
+	Vector<Entry> es = Load();
+	int slot = -1;
+	for (int i = 0; i < es.GetCount(); i++)
+		if (es[i].hash == hash) { slot = i; break; }
+	if (slot < 0) {
+		why = "venue '" + hash + "' is not in the confirmed registry -- nothing to remove";
+		return false;
+	}
+	// Rebuild without the slot (Vector element deletion machinery deliberately
+	// avoided -- copy-free fill idiom keeps this TU independent of it).
+	String def = GetDefaultRaw();
+	Vector<Entry> kept;
+	for (int i = 0; i < es.GetCount(); i++) {
+		if (i == slot)
+			continue;
+		Entry& e = kept.Add();
+		e.hash = es[i].hash;
+		e.provider = es[i].provider;
+		e.name = es[i].name;
+	}
+	if (def == hash)
+		def.Clear();   // unconfirming the default venue also clears the pick
+	if (!RewriteIni(kept, def)) {
+		why = "cannot write registry to " + IniPath();
+		return false;
+	}
+	return true;
+}
+
+bool VenueRegistry::SetDefault(const String& hash_in, String& why) {
+	why.Clear();
+	// Build from hash_in into a FRESH string: appending to hash WHILE the loop
+	// condition re-reads hash.GetCount() would never terminate (aliasing bug
+	// caught by the p1 hang bisect 2026-12-22 -- setdefault spun forever).
+	String hash;
+	for (int i = 0; i < hash_in.GetCount(); i++) {
+		char c = hash_in[i];
+		hash += (char)((c >= 'a' && c <= 'f') ? c - 32 : c);
+	}
+	if (!ValidHash(hash)) {
+		why = "invalid terminal id '" + hash_in + "' (expected 32 hex chars)";
+		return false;
+	}
+	Vector<Entry> es = Load();
+	bool found = false;
+	for (int i = 0; i < es.GetCount(); i++)
+		if (es[i].hash == hash) { found = true; break; }
+	if (!found) {
+		// THE named-refusal gate echoing doc §10 D12: an unconfirmed/unknown
+		// venue is refused by name; the system never improvises a default.
+		why = "venue '" + hash + "' is not confirmed -- run '-venues' to scan, then '-venues confirm <hash> [name]' first";
+		return false;
+	}
+	if (!RewriteIni(es, hash)) {
+		why = "cannot write registry to " + IniPath();
+		return false;
+	}
+	return true;
+}
+
+bool VenueRegistry::UnsetDefault(String& why) {
+	why.Clear();
+	if (GetDefaultRaw().IsEmpty()) {
+		why = "no default venue is set";
+		return false;
+	}
+	Vector<Entry> es = Load();
+	if (!RewriteIni(es, String())) {
+		why = "cannot write registry to " + IniPath();
+		return false;
+	}
+	return true;
+}
+
+String VenueRegistry::RegistryDump() {
+	Vector<Entry> es = Load();
+	String def = GetDefaultRaw();
+	String out;
+	out += "# registry: " + IntStr(es.GetCount()) + " confirmed venue(s) [" + IniPath() + "]\n";
+	for (int i = 0; i < es.GetCount(); i++) {
+		// Ternary wrapped in String(): bare literals would make this
+		// pointer+pointer (C2110) -- caught by build 6, fixed here.
+		out += "#   " + String(es[i].hash == def ? "[DEFAULT] " : "          ")
+		     + es[i].hash
+		     + (es[i].provider.IsEmpty() ? String() : " provider=" + es[i].provider)
+		     + (es[i].name.IsEmpty()     ? String() : " name=\"" + es[i].name + "\"")
+		     + "\n";
+	}
+	if (!def.IsEmpty() && GetDefault().IsEmpty())
+		out += "# WARNING: default_venue=" + def + " references a non-confirmed venue -- consumers resolve it to none until fixed\n";
+	return out;
 }
 
 }

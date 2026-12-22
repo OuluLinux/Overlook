@@ -272,15 +272,71 @@ static void HstInfoRun(const String& dir_arg) {
 }
 
 // -venues [<subcommand> ...]: headless broker-venue discovery (storage-v2 P1,
-// mgr task 17). Pure file IO like -hstinfo -- runs before any System exists,
+// mgr tasks 17/18). Pure file IO like -hstinfo -- runs before any System exists,
 // so nothing below needs Deinit/ShutdownThreads teardown. Audit stream lands
 // in tmp\venue-scan.txt beside import-report.txt / merge-report.txt precedents.
+// Mutations ALSO append to tmp\venue-ops.txt: GUI-subsystem builds have no
+// console (Cout vanishes -- known repo fact), so the files are the real
+// interface for unattended runs.
+static void VenueOpsLog(const String& line) {
+	FileAppend fa(GetOverlookFile("venue-ops.txt"));
+	if (!fa.IsOpen())
+		return;
+	// Single Put of a fully built string -- stream operator<< coverage for
+	// String values on FileAppend was not verified in this fork, Put(void*,int)
+	// is the proven channel (report writers use it everywhere).
+	String full = "[" + VenueRegistry::FormatEpoch(VenueRegistry::NowEpoch()) + "] " + line + "\n";
+	fa.Put(full.Begin(), full.GetCount());
+}
+
 static void VenueRegistryRun(const Vector<String>& tokens) {
-	if (tokens.IsEmpty()) {
+	String op   = tokens.IsEmpty() ? String() : tokens[0];
+	String arg1 = tokens.GetCount() > 1 ? tokens[1] : String();
+	String rest;                       // trailing tokens joined (confirm name may hold spaces)
+	for (int i = 2; i < tokens.GetCount(); i++) {
+		if (i > 2)
+			rest += " ";
+		rest += tokens[i];
+	}
+
+	if (op.IsEmpty()) {
+		// Plain scan: ranked table + registry footer (ScanAndReport embeds it).
 		VenueRegistry::ScanAndReport(GetOverlookFile("venue-scan.txt"), true);
 		return;
 	}
-	Cout() << "VENUESCAN: unsupported subcommand '" << tokens[0] << "' (registry ops arrive with mgr task 18)\n";
+
+	if (op == "list") {
+		Cout() << VenueRegistry::RegistryDump();
+		return;
+	}
+
+	String why;
+	bool ok = false;
+	String desc;
+	if (op == "confirm") {
+		ok = VenueRegistry::Confirm(arg1, String(), rest, why);
+		desc = "confirm " + arg1 + (rest.IsEmpty() ? String() : " name=\"" + rest + "\"");
+	} else if (op == "unconfirm") {
+		ok = VenueRegistry::Unconfirm(arg1, why);
+		desc = "unconfirm " + arg1;
+	} else if (op == "setdefault") {
+		ok = VenueRegistry::SetDefault(arg1, why);
+		desc = "setdefault " + arg1;
+	} else if (op == "unsetdefault") {
+		ok = VenueRegistry::UnsetDefault(why);
+		desc = "unsetdefault";
+	} else {
+		Cout() << "VENUESCAN: unknown subcommand '" << op << "' -- expected one of: list, confirm <HASH> [name], unconfirm <HASH>, setdefault <HASH>, unsetdefault\n";
+		return;
+	}
+
+	// Named-reason output both ways: ok lines summarize state, refusals quote
+	// the exact reason (no silent improvisation anywhere -- doc §10 D12).
+	String result = ok ? ("VENUEOP " + desc + " ok") : ("VENUEOP " + desc + " REFUSED: " + why);
+	Cout() << result << "\n";
+	VenueOpsLog(result);
+	if (ok)
+		VenueOpsLog(VenueRegistry::RegistryDump());   // post-mutation state snapshot
 }
 
 GUI_APP_MAIN {

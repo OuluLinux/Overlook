@@ -874,6 +874,8 @@ GUI_APP_MAIN {
 	Vector<String> l1_bench_tokens; // optional [nblocks] token after -l1bench
 	bool v2rtmode = false;         // -v2rt compressed-cache round-trip verification (P3 #23)
 	Vector<String> v2rt_tokens;    // optional [rows] token after -v2rt
+	bool v2auditmode = false;      // -v2audit corecache census probe (P3 #24)
+	Vector<String> v2audit_tokens; // optional [root-dir] token after -v2audit
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -914,6 +916,12 @@ GUI_APP_MAIN {
 			v2rtmode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				v2rt_tokens.Add(args[j]);
+		}
+		// -v2audit optional [root-dir] token, same collection pattern
+		if (args[i] == "-v2audit") {
+			v2auditmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				v2audit_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -990,6 +998,13 @@ GUI_APP_MAIN {
 	// codec workload under bin\tmp\v2rt; no System/MetaTrader dependency.
 	if (v2rtmode) {
 		V2RoundTripRun(v2rt_tokens);
+		return;
+	}
+
+	// Storage-v2 P3 task #24: corecache census probe -- read-only classification
+	// pass ahead of the D1 purge/migration decision. Same head-right-away slot.
+	if (v2auditmode) {
+		V2AuditRun(v2audit_tokens);
 		return;
 	}
 

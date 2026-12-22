@@ -74,6 +74,11 @@ bool ReadV2All(const String& value_file, Vector<double>& out);
 // REAL reader primitives end-to-end). Optional token[0] = row count override.
 void V2RoundTripRun(const Vector<String>& tokens);
 
+// -v2audit headless census probe (P3 task #24): classifies every corecache
+// dir LEGACY/V2/MIXED, enforces cross-column row alignment + prov continuity,
+// writes tmp/v2audit.txt. Read-only; optional token[0] = alternative cache root.
+void V2AuditRun(const Vector<String>& tokens);
+
 } // namespace Overlook
 
 #endif // _Overlook_CacheV2_h_

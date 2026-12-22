@@ -1233,6 +1233,17 @@ struct MergePatchWriter {
 	explicit MergePatchWriter(const String& dir) : last_row(-1), ok(true) {
 		for (int k = 0; k < 5; k++) {
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", 0, kMergeBufIds[k], 0));
+			// Storage-v2 task #24 guard (D12 named refusal): fixed-width row patching
+			// (Seek(row*8)+Put) would corrupt variable-length ZOCOD stores behind a
+			// sidecar index. Refuse BY NAME instead of silently corrupting; proper
+			// v2 merge support (decode-patch-reblockify or merge-before-compress
+			// choreography) is logged follow-up work in tmp/12-p3-worklog.md.
+			if (HasV2Index(file)) {
+				ok = false;
+				ReleaseLog("MERGE-PATCH refuse v2-compressed target file=" + file +
+				           " -- fixed-width patching unsupported on blob stores");
+				continue;
+			}
 			if (!f[k].Open(file, FileStream::READWRITE))
 				ok = false;
 		}
@@ -1274,6 +1285,15 @@ struct MergeRewriteWriter {
 	explicit MergeRewriteWriter(const String& dir) : fill(0), written(0), ok(true) {
 		for (int j = 0; j < 6; j++) {
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+			// Storage-v2 task #24 guard (D12 named refusal): same fixed-width
+			// assumption as MergePatchWriter -- Seek(base*8)+Put rewrites desynchronize
+			// immediately against blob stores. Refuse by name, never corrupt.
+			if (HasV2Index(file)) {
+				ok = false;
+				ReleaseLog("MERGE-REWRITE refuse v2-compressed target file=" + file +
+				           " -- fixed-width rewriting unsupported on blob stores");
+				continue;
+			}
 			if (!f[j].Open(file, FileStream::READWRITE))
 				ok = false;
 		}
@@ -1363,6 +1383,166 @@ String FindCacheDir(const String& croot, int sym_id, int tfi, String& why) {
 // across TUs by design).
 void V2RoundTripRun(const Vector<String>& tokens) {
 	V2RoundTripRunImpl(tokens);
+}
+
+// ---------------------------------------------------------------------------
+// Storage-v2 P3 task #24: -v2audit headless census probe (read-only).
+//
+// Walks the corecache tree and classifies every symbol/timeframe directory:
+//   LEGACY  no compressed column carries a ZOIDX sidecar
+//   V2      all five value columns carry sidecars
+//   MIXED   some do, some do not -- never merge-touchable until uniform
+// plus two invariant probes per dir:
+//   * cross-column row alignment: each sidecar'd column's indexed rows must
+//     equal the raw time column's row count (hole-free synced-timeline rule),
+//     and un-sidecar'd legacy columns must match size/8 exactly;
+//   * provenance continuity: prov.bin loads and its n_rows equals the time rows.
+// Full census -> tmp/v2audit.txt; counts on stdout + release.log.
+// Optional token[0] = alternative cache root (default: tmp/corecache under cwd,
+// the same path every production entry point resolves through GetOverlookFile).
+// This is the pre-migration safety net for the D1 purge decision (options
+// A/B/C in tmp/12-p3-worklog.md): it proves what the migration would touch
+// WITHOUT touching anything.
+// Fork notes: FindFile idiom (matches ExportToCache purge), no Map<>/lambdas,
+// IntStr numerics, Prov::Load for sidecar decode.
+// ---------------------------------------------------------------------------
+// Byte size of one file via Stream::GetSize (Win32 GetFileSize is shadowed by
+// windows.h in this TU -- C2660, hit once). -1 when absent/unopenable.
+static long long V2AuditFileBytes(const String& path) {
+	FileIn in(path);
+	return in.IsOpen() ? (long long)in.GetSize() : -1;
+}
+
+void V2AuditRun(const Vector<String>& tokens) {   // NOT static -- main.obj links this
+	String root = tokens.GetCount() > 0 ? tokens[0] : GetOverlookFile("corecache");
+	Cout() << "V2AUDIT: root=" << root << "\n";
+	if (!DirectoryExists(root)) {
+		Cout() << "V2AUDIT: FAIL root does not exist\n";
+		ReleaseLog("V2AUDIT fail root=" + root);
+		return;
+	}
+
+	FileOut out(GetOverlookFile("v2audit.txt"));
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	char ts[64];
+	wsprintfA(ts, "%04d-%02d-%02d %02d:%02d:%02d",
+	          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+	int dirs = 0, legacy = 0, v2 = 0, mixed = 0, no_time = 0;
+	int align_bad = 0, legacy_rows_bad = 0, prov_absent = 0, prov_bad = 0, prov_mismatch = 0;
+	long long total_bytes = 0; // 67.6 GB -- int would wrap negative (hit once)
+
+	out << "# V2AUDIT storage-v2 P3 task #24 (" << String(ts) << ")\n";
+	out << "# root=" << root << "\n";
+
+	bool top_dir = true;
+	FindFile fc(AppendFileName(root, "*"));
+	while (fc) {
+		if (!fc.IsFolder()) {
+			fc.Next();
+			continue;
+		}
+		String name = fc.GetName();
+		String dir = fc.GetPath();
+		fc.Next();
+		dirs++;
+
+		String tfile = AppendFileName(dir, "0-4-0.bin");
+		if (!FileExists(tfile)) {
+			no_time++;
+			out << "DIR " << name << " NO_TIME_FILE\n";
+			Cout() << "V2AUDIT anomaly: " << name << " has no 0-4-0.bin\n";
+			continue;
+		}
+		long long tbytes = V2AuditFileBytes(tfile);
+		if (tbytes < 0) {
+			no_time++;
+			out << "DIR " << name << " TIME_UNREADABLE\n";
+			continue;
+		}
+		int rows_time = (int)(tbytes / 8);
+
+		int nsb = 0;       // sidecar'd value columns
+		bool col_align_ok = true;
+		bool legacy_ok = true;
+		static const int cols[5] = {0, 1, 2, 3, 5}; // mirrors kMergeBufIds (anon-ns copy:
+		                                           // this probe sits outside that namespace)
+		for (int k = 0; k < 5; k++) {
+			String f = AppendFileName(dir, Format("%d-%d-%d.bin", 0, cols[k], 0));
+			if (!FileExists(f)) {
+				col_align_ok = false; // hole-free timeline expects all six buffers present
+				continue;
+			}
+			long long fbytes = V2AuditFileBytes(f);
+			if (fbytes < 0) {
+				col_align_ok = false; // listed present but unreadable
+				continue;
+			}
+			total_bytes += fbytes;
+			if (HasV2Index(f)) {
+				nsb++;
+				long long scale;
+				Vector<V2IdxEntry> ents;
+				if (!LoadV2Index(V2IndexPathOf(f), scale, ents) ||
+				    (long long)V2IndexTotalRows(ents) != (long long)rows_time)
+					col_align_ok = false;
+			}
+			else if (fbytes / 8 != (long long)rows_time)
+				legacy_ok = false;
+		}
+
+		String cls = nsb == 0 ? "LEGACY" : (nsb == 5 && col_align_ok ? "V2" : "MIXED");
+		if (nsb == 0)      legacy++;
+		else if (nsb == 5) v2++;
+		else               mixed++;
+		if (!col_align_ok) align_bad++;
+		if (!legacy_ok)    legacy_rows_bad++;
+
+		String prov_note;
+		Vector<Prov::Run> runs;
+		int pn = -1;
+		String census;
+		if (!FileExists(AppendFileName(dir, "prov.bin")))
+			prov_absent++;
+		else if (!Prov::Load(dir, runs, pn, census))
+			prov_bad++;
+		else if (pn != rows_time) {
+			prov_mismatch++;
+			prov_note = Format("PROV_MISMATCH n=%d/%d", pn, rows_time);
+		}
+		else
+			prov_note = census;
+
+		out << "DIR " << name << " class=" << cls
+		    << " rows=" << IntStr(rows_time)
+		    << " sidecars=" << IntStr(nsb) << "/5"
+		    << " align=" << (col_align_ok ? "OK" : "BAD")
+		    << " legacysize=" << (legacy_ok ? "OK" : "BAD")
+		    << " prov=" << (prov_note.IsEmpty() ? "NONE" : prov_note)
+		    << "\n";
+	}
+
+	String verdict = (align_bad == 0 && legacy_rows_bad == 0 && prov_bad == 0 &&
+	                  prov_mismatch == 0) ? "CLEAN" : "ISSUES_PRESENT";
+	out << "# dirs=" << IntStr(dirs) << " legacy=" << IntStr(legacy)
+	    << " v2=" << IntStr(v2) << " mixed=" << IntStr(mixed)
+	    << " no_time=" << IntStr(no_time)
+	    << " align_bad=" << IntStr(align_bad)
+	    << " legacy_size_bad=" << IntStr(legacy_rows_bad)
+	    << " prov_absent=" << IntStr(prov_absent)
+	    << " prov_bad=" << IntStr(prov_bad)
+	    << " prov_mismatch=" << IntStr(prov_mismatch)
+	    << " -> " << verdict << "\n";
+	out.Close();
+
+	String sum = "V2AUDIT dirs=" + IntStr(dirs) + " legacy=" + IntStr(legacy) +
+	             " v2=" + IntStr(v2) + " mixed=" + IntStr(mixed) +
+	             " value_MiB=" + IntStr((int)(total_bytes / 1048576)) +
+	             " align_bad=" + IntStr(align_bad) +
+	             " prov_bad=" + IntStr(prov_bad) + " -> " + verdict;
+	Cout() << sum << "\n";
+	ReleaseLog(sum);
 }
 
 // Apply one completed aggregation bucket against the ascending grid: every

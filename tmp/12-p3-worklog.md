@@ -293,3 +293,95 @@ assume fixed-width files, so server-history merge must run BEFORE compression or
 sidecar awareness; core.bin version stamp decision revisit (sidecar discriminator works
 without it); THEN flip compress_v2 default on. v2 dirty-write persistence (live EA writes
 into compressed cores) is follow-up work — currently named-refused in CoreIO::Put.
+
+---
+
+### Task #24 kickoff (2026-12-22 late night) — pre-migration inventory CHANGED THE PLAN
+
+Read-only inventory probe (bin\tmp\v2mig-probe.py, results verbatim below) BEFORE touching
+anything destructive. Findings:
+
+- corecache = **1065 dirs, 67.6 GB**; 1063 carry real data (time-col rows > 1000; M1 tops
+  at 9,326,202 rows/dir), 2 special dirs lack time files (subcore variants 5-46-*/6-46-*).
+- Sym-id geometry repeats identically across ids (0-5/0-50/0-99 share exact row counts per
+  TF) => hole-free synced-timeline catalog of ~118 symbols x 9 TFs.
+- **prov.bin continuity BASELINE IS CLEAN: 1063/1063 present, run-sum == n_rows == time
+  rows everywhere, zero mismatches, zero bad magic.** (Probe verified header + n_rows only;
+  full run-walk ships inside -v2audit.)
+- BUT `bin\data\` holds only **21 symbol folders**, and the last import report ends
+  `SUMMARY mapped=21 skipped=0 symbols_in_zip=21` — ExportToCache PURGES THE WHOLE TREE
+  first, so a literal D1 re-export today would delete ~97 symbols' worth of dirs and
+  rebuild only the 21 zipped ones. The extra coverage came from the server-history merge
+  pass (terminal .hst files, still on disk — re-derivable locally, no network needed),
+  evidenced by divergent prov run-counts (heavily merged dirs show 100K+ runs vs single-run
+  pure-import dirs).
+- overlook.ini currently carries NO compress_v2/l1_cache_mb keys (code defaults govern:
+  compress_v2=false, l1_cache_mb=256). mem_budget_mb=64, venue keys intact.
+- No alternate/fuller data\ found on the Z: mount (probe returned nothing).
+
+**Consequence: the destructive half of #24 is BLOCKED pending a sequencing decision** —
+not a blocker to shipping its protective halves, which land in this increment:
+
+1. **Merge guards (named refusal, D12):** MergePatchWriter + MergeRewriteWriter constructors
+   now detect sidecar'd targets and refuse BY NAME (ok=false + ReleaseLog line) instead of
+   seeking fixed-width rows into variable-length blob files. Inert against today's all-legacy
+   tree; protects any future v2 store from merge corruption. Proper v2 merge support
+   (decode-patch-reblokify, or merge-before-compress choreography) stays logged as follow-up.
+2. **-v2audit headless probe:** walks the corecache root; classifies every dir
+   LEGACY / V2 / MIXED(by sidecar presence); for V2 dirs enforces the cross-column row
+   alignment invariant (all five sidecar totals == time-file rows), spot-decodes first+last
+   rows through ReadV2Range, and runs Prov::Load continuity (runs sum == n_rows == grid).
+   Full per-dir census to bin\tmp\v2audit.txt. This is BOTH the migration verification
+   artifact and the pre-migration baseline runner.
+
+**Migration sequencing options recorded for Seppo's decision (nothing destructive executed):**
+- A) Literal D1 now: import(compress_v2=1) -> purge loses ~97 symbols' merge-era dirs;
+       merge afterwards hits the new guards (refused) -> store ends base-21 only until a
+       v2 merge path lands. Fast, lossy-in-practice (recoverable only by re-running merge).
+- B) Legacy-first + converter: import(uncompressed) -> merge (restores full coverage from
+       .hst) -> NEW in-place converter rewrites every dir to v2 (needs sym-name/scale
+       resolution per dir + variable-length rewrite strategy; fork lacks rename primitive —
+       design work required). Full fidelity, most engineering.
+- C) Replenish data\ first: locate/re-extract the ~118-symbol zip corpus (provenance unknown
+       — possibly cleaned under disk pressure), then literal D1 one-shot reproduces base;
+       merge re-applied per option-B ordering questions remain. Depends on info only Seppo
+       has (where the big zip set went / whether .hst merge output was ever folded back).
+
+Baseline -v2audit run (pre-migration) recorded in the worklog evidence section below once
+executed.
+
+### Task #24 protective halves — IMPLEMENTATION RECORD (2026-12-22 night)
+
+**Merge guards (D12 named refusal)** — `MergePatchWriter` + `MergeRewriteWriter` constructors
+(HistoricalData.cpp) now call `HasV2Index()` on every target value file BEFORE opening; any
+sidecar'd target sets ok=false and emits `ReleaseLog("MERGE-PATCH refuse v2-compressed…")` /
+`MERGE-REWRITE …`. Fixed-width Seek(row*8)+Put patching can never silently corrupt a blob
+store again. Inert against today's all-legacy tree (zero behavior change while compress_v2
+stays false).
+
+**-v2audit census probe** — `V2AuditRun` (HistoricalData.cpp, declared CacheV2.h, wired in
+main.cpp beside -v2rt/-l1bench; optional token[0] = alternative cache root). Per dir under
+the corecache root: classifies LEGACY/V2/MIXED by sidecar presence across the five value
+columns {0,1,2,3,5}; enforces cross-column alignment (every sidecar's ZOIDX row total ==
+time-file size/8; un-sidecar'd columns must match size/8 exactly); runs `Prov::Load`
+continuity (n_rows == time rows). Full census -> bin\tmp\v2audit.txt + stdout summary +
+release.log line. DEVIATION from kickoff sketch: no per-dir ReadV2Range spot-decode —
+row-total verification through the REAL sidecar parser covers the structural invariant, and
+byte-level decode correctness is already owned by the -v2rt matrix (avoids decoding 67 GB
+inside a census tool).
+
+**Build trail (3 failures, all fixed):**
+1. C2660 `GetFileSize(String)` — name shadowed by Win32 windows.h overload; replaced with a
+   local `V2AuditFileBytes()` helper via `FileIn::IsOpen()+GetSize()`.
+2. LNK2019 `V2AuditRun` — same anonymous/internal-linkage trap as V2RoundTripRun (#23); the
+   definition had been written `static`. Removed static.
+3. `value_MiB=-1352` in release.log — int overflow at 67.6 GB; accumulator widened to
+   long long, printed as MiB via (int) cast.
+
+**Baseline census result (run from bin\, 2026-12-22):**
+`dirs=1065 legacy=1063 v2=0 mixed=0 no_time=2 align_bad=0 legacy_size_bad=0
+prov_absent=0 prov_bad=0 prov_mismatch=0 value_MiB=55991 -> CLEAN`
+— matches the python inventory exactly (1063 data dirs, same two 5-46-*/6-46-* shells
+without time files). Pre-migration baseline CONFIRMED CLEAN: every dir legacy raw-f64,
+prov continuity intact everywhere. The migration decision (options A/B/C above) remains
+with Seppo; nothing destructive has been executed.

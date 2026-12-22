@@ -1,5 +1,10 @@
-#include "Overlook.h"
+#include "Overlook.h"      // required FIRST: establishes Upp/UPP namespaces before other headers pull Draw/iml_header.h
 #include "VenueRegistry.h"
+#include "CodecSPI.h"
+
+#ifdef PLATFORM_WIN32
+#include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
+#endif
 
 using namespace Overlook;
 
@@ -339,6 +344,223 @@ static void VenueRegistryRun(const Vector<String>& tokens) {
 		VenueOpsLog(VenueRegistry::RegistryDump());   // post-mutation state snapshot
 }
 
+// ============================================================================
+// Storage-v2 P2 task #21: Codec A/B benchmark harness + default selection.
+// Generates synthetic integer price series covering diverse market regimes
+// (trending/ranging/volatile), encodes with both registered codecs, measures
+// compression ratios and validates round-trip exactness. Outputs audit trail
+// to bin\tmp\codec-ab.txt and prints summary recommending default codec.
+// No System/MetaTrader dependency -- pure computational workload runnable
+// head-right-away like venues/hstinfo above.
+// ============================================================================
+static void CodecbenchRun(const Vector<String>& /*tokens*/) {
+	Cout() << "CODECBENCH: Starting A/B codec benchmark...\n";
+	
+	// Register both codecs via factory functions (idempotent; safe to call multiple times).
+	ColumnCodec* bitmap_codec = CreateBitmapVarintCodec();
+	ColumnCodec* huffman_codec = CreateHuffmanDeltaCodec();
+	
+	if (!bitmap_codec || !huffman_codec) {
+		Cout() << "CODECBENCH ERROR: Failed to register codecs\n";
+		return;
+	}
+	
+	// Open audit output file in tmp directory relative to exe location.
+	String audit_path = GetOverlookFile("codec-ab.txt");
+	FileOut audit(audit_path);
+	if (!audit.IsOpen()) {
+		Cout() << "CODECBENCH WARNING: Cannot open audit file " << audit_path << "\n";
+	} else {
+		// Simple timestamp for audit header (no Time::Now in this fork).
+		SYSTEMTIME st;
+		GetLocalTime(&st);
+		char ts[64];
+		wsprintfA(ts, "%04d-%02d-%02d %02d:%02d:%02d", 
+		          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+		audit << "# CODECBENCH storage-v2 P2 task#21 (" << String(ts) << ")\n";
+		audit << "# Testing codecs: " << bitmap_codec->Name() << " vs " << huffman_codec->Name() << "\n\n";
+	}
+	
+	// Generate synthetic test data covering multiple market regimes.
+	struct BenchResult : Moveable<BenchResult> {  // REQUIRED: This U++ fork needs Moveable<> on all Vector<T> element types
+		String codec_name;
+		int    block_size;
+		int    original_bytes;
+		int    compressed_bytes;
+		double ratio;
+		bool   roundtrip_ok;
+		uint64 encode_ticks;
+		uint64 decode_ticks;
+	};
+	
+	Vector<BenchResult> results;
+	
+	const int BLOCK_SIZES[] = { 100, 1000, 10000 };
+	const int NUM_BLOCK_SIZES = 3;
+	
+	uint64 rng_state = 123456789ULL;
+	auto next_rand = [&]() -> uint64 {
+		rng_state = rng_state * 6364136223846793005ULL + 1442695040888963407ULL;
+		return rng_state;
+	};
+	
+	for (int bs_idx = 0; bs_idx < NUM_BLOCK_SIZES; bs_idx++) {
+		int block_size = BLOCK_SIZES[bs_idx];
+		Cout() << "\n--- Block size: " << block_size << " rows ---\n";
+		
+		enum RegimeType { TRENDING, RANGING, VOLATILE };
+		const char* regime_names[] = { "TRENDING", "RANGING", "VOLATILE" };
+		
+		for (int regime = 0; regime < 3; regime++) {
+			Vector<int64> test_data(block_size);
+			int64 base_price = 100000;  // EURUSD-like scale
+			
+			switch (regime) {
+				case TRENDING: {
+					int64 carry = base_price;
+					for (int i = 0; i < block_size; i++) {
+						carry += (next_rand() % 10) - 3;
+						test_data[i] = carry;
+					}
+					break;
+				}
+				case RANGING: {
+					int64 center = base_price;
+					int64 amplitude = 50;
+					for (int i = 0; i < block_size; i++) {
+						test_data[i] = center + ((next_rand() % (amplitude * 2)) - amplitude);
+					}
+					break;
+				}
+				case VOLATILE: {
+					int64 carry = base_price;
+					for (int i = 0; i < block_size; i++) {
+						if (next_rand() % 100 < 5) {
+							carry += ((next_rand() % 2000) - 1000);
+						} else {
+							carry += ((next_rand() % 20) - 10);
+						}
+						test_data[i] = carry;
+					}
+					break;
+				}
+			}
+			
+			struct CodecBench {
+				ColumnCodec* codec;
+				BenchResult result;
+			};
+			
+			CodecBench benches[] = {
+				{ bitmap_codec, BenchResult() },
+				{ huffman_codec, BenchResult() }
+			};
+			
+			for (auto& bench : benches) {
+				bench.result.codec_name = bench.codec->Name();
+				bench.result.block_size = block_size;
+				bench.result.original_bytes = block_size * sizeof(int64);
+				
+				uint64 t0 = GetTickCount();
+				CodecBlob encoded;
+				bool enc_ok = bench.codec->EncodeBlock(test_data.Begin(), block_size, encoded);
+				uint64 t1 = GetTickCount();
+				
+				if (!enc_ok) {
+					Cout() << "  " << bench.result.codec_name << ": ENCODE FAILED\n";
+					continue;
+				}
+				
+				bench.result.compressed_bytes = encoded.Size();
+				bench.result.ratio = (double)encoded.Size() / bench.result.original_bytes;
+				bench.result.encode_ticks = t1 - t0;
+				
+				Vector<int64> decoded(block_size);
+				uint64 t2 = GetTickCount();
+				bool dec_ok = bench.codec->DecodeBlock(encoded, &decoded[0]);
+				uint64 t3 = GetTickCount();
+				
+				bench.result.decode_ticks = t3 - t2;
+				
+				bench.result.roundtrip_ok = dec_ok;
+				if (dec_ok) {
+					for (int i = 0; i < block_size; i++) {
+						if (decoded[i] != test_data[i]) {
+							bench.result.roundtrip_ok = false;
+							Cout() << "  " << bench.result.codec_name << ": ROUNDTRIP MISMATCH at row " << i << "\n";
+							break;
+						}
+					}
+				} else {
+					Cout() << "  " << bench.result.codec_name << ": DECODE FAILED\n";
+				}
+				
+				String line = "\t" + bench.result.codec_name + 
+				              " block=" + IntStr(block_size) +
+				              " orig=" + IntStr(bench.result.original_bytes) +
+				              " comp=" + IntStr(bench.result.compressed_bytes) +
+				              " ratio=" + Format("%.3f", bench.result.ratio) +
+				              " enc+dec_ms=" + IntStr((bench.result.encode_ticks + bench.result.decode_ticks) / 1000) +
+				              " rt=" + String(bench.result.roundtrip_ok ? "OK" : "FAIL") + "\n";
+				Cout() << line;
+				if (audit.IsOpen()) audit << line;
+				
+				results.Add(bench.result);
+			}
+			
+			Cout() << "Regime: " << regime_names[regime] << "\n";
+			if (audit.IsOpen()) {
+				audit << "\n## Regime: " << regime_names[regime] << "\n";
+			}
+		}
+	}
+	
+	// Aggregate and select default based on average ratio (tiebreak by speed).
+	double bitmap_avg_ratio = 0, huffman_avg_ratio = 0;
+	int bitmap_count = 0, huffman_count = 0;
+	uint64 bitmap_total_time = 0, huffman_total_time = 0;
+	
+	for (const auto& r : results) {
+		if (r.codec_name == bitmap_codec->Name()) {
+			bitmap_avg_ratio += r.ratio;
+			bitmap_total_time += r.encode_ticks + r.decode_ticks;
+			bitmap_count++;
+		} else if (r.codec_name == huffman_codec->Name()) {
+			huffman_avg_ratio += r.ratio;
+			huffman_total_time += r.encode_ticks + r.decode_ticks;
+			huffman_count++;
+		}
+	}
+	
+	if (bitmap_count > 0) bitmap_avg_ratio /= bitmap_count;
+	if (huffman_count > 0) huffman_avg_ratio /= huffman_count;
+	
+	String recommended_codec;
+	double avg_time_bitmap = bitmap_count > 0 ? (double)bitmap_total_time / bitmap_count / 1000.0 : 0;
+	double avg_time_huffman = huffman_count > 0 ? (double)huffman_total_time / huffman_count / 1000.0 : 0;
+	
+	if (fabs(bitmap_avg_ratio - huffman_avg_ratio) < 0.05) {
+		recommended_codec = (avg_time_bitmap <= avg_time_huffman) 
+		                    ? bitmap_codec->Name() : huffman_codec->Name();
+	} else {
+		recommended_codec = (bitmap_avg_ratio <= huffman_avg_ratio) 
+		                    ? bitmap_codec->Name() : huffman_codec->Name();
+	}
+	
+	String summary = "\n# RECOMMENDATION: " + recommended_codec + "\n";
+	summary += "#   Average ratio: bitmapvarint=" + Format("%.3f", bitmap_avg_ratio) + "  huffmandelta=" + Format("%.3f", huffman_avg_ratio) + "\n";
+	summary += "#   Avg enc+dec time: bitmapvarint=" + Format("%.2fms", avg_time_bitmap) + "  huffmandelta=" + Format("%.2fms", avg_time_huffman) + "\n";
+	
+	Cout() << summary;
+	if (audit.IsOpen()) {
+		audit << summary;
+		audit.Close();
+		Cout() << "Audit written to: " << audit_path << "\n";
+	}
+	
+	Cout() << "\nCODECBENCH: Complete. Recommended default codec: " << recommended_codec << "\n";
+}
+
 GUI_APP_MAIN {
 	//GenerateNets();
 	WriteKeepalive();
@@ -371,6 +593,8 @@ GUI_APP_MAIN {
 	bool hstinfo = false;
 	bool venuesmode = false;       // -venues headless venue scan (storage-v2 P1)
 	Vector<String> venues_tokens;  // subcommand tokens collected after -venues
+	bool codecbenchemode = false;  // -codecbench A/B codec benchmark + default selection (storage-v2 P2)
+	Vector<String> codec_bench_tokens; // subcommand tokens collected after -codecbench
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -393,6 +617,12 @@ GUI_APP_MAIN {
 			venuesmode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				venues_tokens.Add(args[j]);
+		}
+		// -codecbench subcommand tokens follow same pattern as -venues
+		if (args[i] == "-codecbench") {
+			codecbenchemode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				codec_bench_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -446,6 +676,14 @@ GUI_APP_MAIN {
 	// position as -hstinfo, never reaches a System, nothing to tear down.
 	if (venuesmode) {
 		VenueRegistryRun(venues_tokens);
+		return;
+	}
+
+	// Storage-v2 P2 task #21: codec A/B benchmark -- pure computational workload
+	// operating on integer arrays, no System/MetaTrader dependency needed.
+	// Runs head-right-away like venues/hstinfo above.
+	if (codecbenchemode) {
+		CodecbenchRun(codec_bench_tokens);
 		return;
 	}
 

@@ -2,6 +2,7 @@
 #include "VenueRegistry.h"
 #include "CodecSPI.h"
 #include "L1WindowCache.h"   // storage-v2 P4: -l1bench headless verification
+#include "CacheV2.h"         // storage-v2 P3 #23: -v2rt round-trip verification
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -871,6 +872,8 @@ GUI_APP_MAIN {
 	Vector<String> codec_bench_tokens; // subcommand tokens collected after -codecbench
 	bool l1benchemode = false;     // -l1bench L1 window-cache verification (storage-v2 P4)
 	Vector<String> l1_bench_tokens; // optional [nblocks] token after -l1bench
+	bool v2rtmode = false;         // -v2rt compressed-cache round-trip verification (P3 #23)
+	Vector<String> v2rt_tokens;    // optional [rows] token after -v2rt
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -905,6 +908,12 @@ GUI_APP_MAIN {
 			l1benchemode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				l1_bench_tokens.Add(args[j]);
+		}
+		// -v2rt optional [rows] token, same collection pattern
+		if (args[i] == "-v2rt") {
+			v2rtmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				v2rt_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -973,6 +982,14 @@ GUI_APP_MAIN {
 	// computational workload, runs head-right-away like venues/codecbench above.
 	if (l1benchemode) {
 		L1BenchRun(l1_bench_tokens);
+		return;
+	}
+
+	// Storage-v2 P3 task #23: compressed value-file round-trip verification
+	// through the REAL production writer + reader paths. Pure filesystem +
+	// codec workload under bin\tmp\v2rt; no System/MetaTrader dependency.
+	if (v2rtmode) {
+		V2RoundTripRun(v2rt_tokens);
 		return;
 	}
 

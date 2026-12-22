@@ -154,3 +154,142 @@ These two decisions unblock immediate continuation toward P3 task completion—m
 2. Interleaved-vs-blocked bitmap layout -- decoder read deltas inline per bitmap byte while encoder emits blocked (all bytes, then all deltas); coincided only for count <= 8, masking the bug in small micro-tests. Fixed via two-phase decode. Full forensic method recorded in tmp/11-p2-worklog.md postscript.
 
 **Remaining for tasks #23/#24 (reader side + migration):** LoadCache/EnsureRange/ReadRowsLocked must learn the ZOCOD blob format (block boundary index so row i maps to its blob offset), core.bin header version stamp so mixed stores stay readable, prov.bin continuity checks, and the purge-and-reexport run itself. Until then compress_v2 stays off.
+
+---
+
+### Task #23 kickoff (2026-12-22 late night) — reader-side ZOCOD decode path
+
+Exploration pass over the real read/write surfaces before designing. Findings first:
+
+**LATENT BUGS found in the shipped task#22 writer (must fix inside #23):**
+1. **Safety gate bypassed by constructor:** CacheRowWriter's ctor auto-created a codec
+   when handed nullptr (`if (!codec) codec = CreateBitmapVarintCodec();`) — so with
+   compress_v2=false the "legacy raw f64" fallback could NEVER engage; every import
+   would silently write compressed files nothing can read. The gate comment at both
+   construction sites was honest; the ctor contradicted it. Fix: ctor keeps nullptr
+   semantics (nullptr => legacy path, byte-identical).
+2. **Multi-chunk seek corruption:** compressed Flush did `Seek(base * sizeof(double))`
+   then appended variable-length blobs — after the first chunk the file position no
+   longer matches base*8 (blob sizes vary), so chunk 2+ would overwrite/misalign.
+   Compressed layout must be pure sequential append from offset 0 (files are freshly
+   truncated at open anyway). Fix included below.
+3. **Truncation instead of rounding:** quantization `(int64)(col * scale)` truncates;
+   a tick value like 1.08371 whose double product lands at 108370.9999999 quantizes
+   to 108370 — one unit (1e-5) price error per affected row. Fix: round-half-away
+   from zero manually (`s >= 0 ? s+0.5 : s-0.5` cast) — no libm dependency games.
+4. **Spec violation:** time column (buffer j=4) was compressed too; §3 says time stays
+   raw shared-grid f64 ("metadata not payload"). Fix: j==4 always legacy fixed-width.
+No damaged caches exist on disk from these paths yet (last real -import predates P3),
+so this is fix-forward only — nothing to repair in existing dirs.
+
+**Design decisions (this increment):**
+
+- **D-P3-23-1: Block-boundary index = per-file sidecar `<valuefile>.bin.idx`.** Binary
+  format: [magic 'ZOIDX'][u8 ver=1][i64 point_scale][u32 count] then count x
+  {i64 byte_offset, i64 byte_len, i32 rows}, all LE fixed-width. Writer knows offsets
+  exactly (sequential append); sidecar written by ~CacheRowWriter when compression was
+  used and the run succeeded. Sidecar ABSENCE is the format discriminator => mixed
+  stores readable without touching core.bin (version-stamp idea deferred: sidecar check
+  is strictly more local and cannot desync from the data file; recorded as decision,
+  revisitable in #24 if tooling wants an explicit stamp).
+- **D-P3-23-2: Scale travels IN the sidecar**, not re-derived from kKnownSymbols at
+  read time — if the table ever changes, old caches still decode with the scale they
+  were written with (no silent rescale corruption). Codec tag stays per-blob (already
+  persisted in every ZOCOD header; InspectHeader + CodecRegistry::ByTag drives decode).
+- **D-P3-23-3: Reader wiring points** (all in CacheBudget.cpp): ReadRowsLocked gains a
+  v2 branch (windowed page-in via ReadV2Range, binary-search entry lookup, decode only
+  touched blobs — honours the lab A2/A4 chunked-decode contract); ReloadBufferLocked
+  gains a v2 branch (whole-file sequential decode via ReadV2All; row count from index
+  totals instead of file-size/8). Legacy branches byte-identical when no sidecar.
+- **D-P3-23-4: CoreIO::Put named refusal.** Runtime dirty-row persistence writes
+  fixed-width f64 spans (Seek(begin*8)); against a variable-length store that corrupts.
+  Guard: if target file has a sidecar, refuse BY NAME (ReleaseLog line) and skip —
+  data integrity over silent corruption (D12 discipline). Proper v2 dirty-write support
+  is follow-up work logged for #24/later; v2 stores don't exist on disk yet so the
+  guard is inert today.
+- **D-P3-23-5: New module CacheV2.{h,cpp}** — index write/load/probe, range/all reads
+  with dequantization (out[r] = q / scale), plus the declared `-v2rt` harness entry
+  implemented next to CacheRowWriter in HistoricalData.cpp so the test exercises the
+  REAL production writer + REAL reader primitives end-to-end (no duplicated logic).
+- **D-P3-23-6: Dequantization exactness argument.** Round-trip is bit-exact for any
+  input whose scaled representation is integral within floating-point noise (<0.5) —
+  i.e. every legitimate tick-precision price, integer volume, 0/1 flag. Sub-tick
+  fractional information is lost BY DESIGN (integer persistence is the settled format
+  decision); documented here as the format's precision contract. Harness proves exactness
+  on tick-grid ground truth across multi-blob corpora + window span shapes.
+- Merge-patch writers (MergePatchWriter/MergeRewriteWriter, server-history layer) still
+  assume fixed-width files — HAZARD noted for #24: merge must run BEFORE compression or
+  gain the same sidecar awareness. Not touched in #23 (merge code path unchanged).
+
+### Task #23 implementation record (2026-12-22 late night, commits pending)
+
+**Shipped:**
+- `CacheV2.{h,cpp}` (new module, .upp-registered): ZOIDX sidecar index format
+  ([magic][ver=1][i64 scale][u32 count]{i64 off,i64 len,i32 rows}×N, LE fixed-width);
+  Write/Load/HasV2Index/FindV2Entry(binary search over prefix sums)/ReadV2Range
+  (windowed; decodes ONLY spanning blobs — lab A2/A4 contract)/ReadV2All(sequential
+  whole-file). Registry-driven decode via InspectHeader+ByTag (tag discovered FROM each
+  blob; scheme-not-compiled-in and count-mismatch both refuse loudly).
+- `CacheRowWriter` (HistoricalData.cpp) corrected: ctor keeps nullptr=>legacy (gate
+  restored), compressed files append sequentially with pos[] frontier + per-flush
+  V2IdxEntry collection, rounding quantization, time column (j=4) permanently raw
+  fixed-width, ~CacheRowWriter persists sidecars only on fully successful compressed
+  runs (half-indexed stores refused by omission).
+- Reader wiring (CacheBudget.cpp): ReadRowsLocked + ReloadBufferLocked gain v2 branches
+  selected by sidecar presence; legacy branches byte-identical otherwise. Row counts for
+  v2 come from index totals, never file-size/8.
+- `CoreIO::Put` named-refusal guard: dirty-row persistence against a sidecar'd file is
+  refused BY NAME (ReleaseLog COREPUT line) instead of corrupting variable-length layout;
+  inert today (no v2 stores on disk), proper v2 dirty-write support logged for #24+.
+- `-v2rt [rows]` headless harness (main.cpp dispatch; body beside CacheRowWriter in
+  HistoricalData.cpp so it drives the REAL writer + REAL readers): tick-grid ground truth,
+  phases W(write)/struct/R1(whole-file exactness incl. time raw readback)/R2(window shapes:
+  extremes, CH-seam straddles, 16 pseudo-random spans rotating columns)/R3(legacy regression:
+  nullptr codec => no sidecar, size==rows*8, bit-exact readback). Audit bin\tmp\v2rt.txt.
+
+**Verification dead ends found BY the harness (all fixed, full trail kept):**
+1. Build fail LNK2019: harness landed inside the file's big anonymous namespace
+   (internal linkage). Fixed via static Impl + external-linkage wrapper after the anon
+   namespace closes.
+2. Byte-width trap (hit TWICE): Vector<unsigned> elements are FOUR bytes while
+   FileOut::Put/FileIn::Get move BYTES. Bulk Put of a u32 image truncated it (idx dump
+   showed 'Z'\0\0\0'O'…); bulk Get desynchronized every magic compare. Fixed: all disk
+   boundary images are Vector<unsigned char>; new CodecBlob::ExtractBytes packs for IO
+   with the trap documented at the API. Writer blob emit + sidecar write + sidecar/blob
+   reads all converted.
+3. Blob-relative indexing: FillDequantized used q[r - seg_lo]; q is indexed from the
+   BLOB head, so any window starting mid-blob read shifted values (every lo>0 query
+   failed at its first row; lo=0 queries passed — pattern gave it away). Fixed to
+   q[r - blk_lo].
+4. Multi-blob cursor seeding: ReadV2Range started its row cursor at 0 while ei began
+   mid-file, so requests landing past blob 0 decoded entries[ei] against blob-0 row math
+   (off-by-one-entry corruption; single-blob corpora masked it — 300-row run passed while
+   200k failed 12 range checks). Fixed: cursor seeded with prefix sum before ei.
+
+**Evidence matrix (release build p4-build-7, BUILD_EXIT=0; runs from bin\):**
+| rows | checks | fails | notes |
+|------|--------|-------|-------|
+| 1      | 22 | 0 | minimal corpus |
+| 300    | 38 | 0 | single-blob |
+| 8192   | 38 | 0 | CHUNK_ROWS quantum |
+| 65536  | 38 | 0 | exact CH boundary |
+| 65537  | 38 | 0 | boundary + partial tail blob |
+| 200000 | 40 | 0 | 4 blobs/col + seam-straddle + pseudo-random windows |
+
+200k audit geometry: price cols 206866 B vs 1600000 B raw f64 (ratio ~0.129, inside the
+P2 A/B band 0.128–0.161); vol col 825032 B (higher-entropy pattern, expected); time col
+1600000 B raw, NO sidecar (§3 honored); five sidecars present per compressed store dir.
+Legacy regression (R3) proves the pre-P3 path byte-identical: no sidecars, sizes ==
+rows*8, bit-exact readback. -l1bench re-run after shared-header change: still 20/20 PASS.
+
+**Performance note (accepted v1):** HasV2Index probes the sidecar with a FileIn open on
+every cold page-in/promotion. One stat-cost open per cold access next to any decode is
+negligible; caching the verdict on Buffer is a documented later optimization behind the
+same seam.
+
+**Remaining for #24 (migration + enablement):** purge & re-export run over existing cache
+dirs; prov.bin continuity checks; MERGE HAZARD — MergePatchWriter/MergeRewriteWriter still
+assume fixed-width files, so server-history merge must run BEFORE compression or gain
+sidecar awareness; core.bin version stamp decision revisit (sidecar discriminator works
+without it); THEN flip compress_v2 default on. v2 dirty-write persistence (live EA writes
+into compressed cores) is follow-up work — currently named-refused in CoreIO::Put.

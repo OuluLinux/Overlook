@@ -67,6 +67,17 @@ struct CodecBlob : Moveable<CodecBlob> {
 		const unsigned char* p = (const unsigned char*)src;
 		for (int i = 0; i < len; i++) b.Add(p[i]);
 	}
+	// Pack payload into a contiguous byte image for raw stream IO.
+	// TRAP (hit twice in P3 task #23): Vector<unsigned> elements are FOUR bytes
+	// wide while FileOut::Put/FileIn::Get move BYTES -- passing b.Begin() with a
+	// GetCount() byte length silently truncates/corrupts. Always extract through
+	// here (or copy byte-by-byte) at every disk boundary, both directions.
+	void ExtractBytes(Vector<unsigned char>& out) const {
+		int n = b.GetCount();
+		out.SetCount(n);
+		for (int i = 0; i < n; i++)
+			out[i] = (unsigned char)(b[i] & 0xFF);
+	}
 };
 
 // Read cursor over an existing blob shared by every decode entry point.

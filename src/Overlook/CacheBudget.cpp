@@ -1,6 +1,7 @@
 #include "Overlook.h"
 #include <time.h>
 #include "L1WindowCache.h"   // storage-v2 P4: Enforce() forwards the L1 tier sweep
+#include "CacheV2.h"         // storage-v2 P3 #23: compressed-store sidecar index + decode
 
 // Wall-clock seconds for eviction cooldown stamps. This U++ fork has no
 // Time::Now(); plain C time() is portable and resolution-insensitive here
@@ -77,6 +78,32 @@ static int64 ReloadBufferLocked(const Buffer& buf, bool& miss) {
 		buf.win_base = 0;
 		buf.mode = Buffer::ModeFull;
 		return 0;
+	}
+
+	// Storage-v2 task #23: compressed whole-file materialization. Row count
+	// comes from the sidecar index totals -- NEVER from file size / 8 (that
+	// derivation is legacy fixed-width only). Publication order identical to
+	// the legacy path below: values first, metadata second, mode last.
+	if (HasV2Index(buf.cache_file)) {
+		Vector<double> vals;
+		if (!ReadV2All(buf.cache_file, vals)) {
+			miss = true;
+			ReleaseLog(Format("MEMDBG load-miss file=%s expected_rows=%d -> v2 decode failed, treating as empty", buf.cache_file, buf.cached_rows));
+			buf.value.Clear();
+			buf.cached_rows = 0;
+			buf.win_base = 0;
+			buf.mode = Buffer::ModeFull;
+			return 0;
+		}
+		int count = (int)vals.GetCount();
+		if (count != buf.cached_rows)
+			ReleaseLog(Format("MEMDBG reload-resync file=%s stored_rows=%d actual_rows=%d", buf.cache_file, buf.cached_rows, count));
+		Swap(buf.value, vals);
+		buf.cached_rows = count;
+		buf.win_base = 0;
+		buf.mode = Buffer::ModeFull; // published last -- see note above
+		ReleaseLog(Format("MEMDBG reload file=%s rows=%d format=v2", buf.cache_file, count));
+		return (int64)count * sizeof(double);
 	}
 
 	FileIn in(buf.cache_file);
@@ -185,6 +212,17 @@ static void ComputeWindowSpan(const Buffer& buf, int lo, int hi, int& s_lo, int&
 // holds the residency lock. Empty result + miss set when unreadable/short.
 static Vector<double> ReadRowsLocked(const Buffer& buf, int lo, int hi, bool& miss) {
 	miss = false;
+	// Storage-v2 task #23: sidecar presence selects the compressed layout.
+	// ReadV2Range touches only the blobs spanning [lo..hi] and dequantizes by
+	// the scale recorded IN the sidecar (never re-derived -- D-P3-23-2).
+	if (HasV2Index(buf.cache_file)) {
+		Vector<double> out;
+		if (!ReadV2Range(buf.cache_file, lo, hi, out)) {
+			miss = true;
+			return Vector<double>();
+		}
+		return out;
+	}
 	FileIn in(buf.cache_file);
 	if (!in.IsOpen()) {
 		miss = true;

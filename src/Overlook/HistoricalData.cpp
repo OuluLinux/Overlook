@@ -1,5 +1,6 @@
 ﻿#include "Overlook.h"
 #include "CodecSPI.h"     // P3 Task #22: Codec SPI for compressed value column storage
+#include "CacheV2.h"      // P3 Task #23: block-boundary index sidecars + reader path
 
 // ============================================================================
 // Storage-v2 P3 Task #22: Hardcoded symbol→point-scale table per Seppo directive 
@@ -629,31 +630,65 @@ struct CacheRowWriter {
 	// Quantization parameters set during construction based on symbol metadata lookup.
 	int64    point_scale;             // Multiply raw price by this → integer units
 	String   sym_name_for_logging;    // For warning messages when detection deviates
-	
-	explicit CacheRowWriter(const String& dir, ColumnCodec* c = nullptr, 
-	                         int64 scale = 100000, const String& name = "") : 
-	    fill(0), written(0), ok(true), codec(c), point_scale(scale), 
+
+	// Storage-v2 P3 task #23: sequential blob layout bookkeeping. Compressed
+	// files stack blobs from offset 0 with NO Seek ever again (the old
+	// Seek(base*8) desynchronized after chunk 1 because blob lengths vary);
+	// pos[j] tracks each file's append frontier, ents[j] collects the
+	// block-boundary entries persisted as ".bin.idx" sidecars by ~CacheRowWriter.
+	// The TIME buffer (j == kTimeBuf) stays raw fixed-width f64 ALWAYS -- §3:
+	// time is shared-grid metadata, never payload.
+	static const int kTimeBuf = 4;
+	String   fpath[6];                // full path per value file (sidecar derivation)
+	long long pos[6];                 // next append byte offset per file
+	Vector<V2IdxEntry> ents[6];       // per-file block index (compressed bufs only)
+
+	explicit CacheRowWriter(const String& dir, ColumnCodec* c = nullptr,
+	                         int64 scale = 100000, const String& name = "") :
+	    fill(0), written(0), ok(true), codec(c), point_scale(scale),
 	    sym_name_for_logging(name) {
-		
+
+		for (int j = 0; j < 6; j++)
+			pos[j] = 0;
+
 		for (int j = 0; j < 6; j++) {
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+			fpath[j] = file;
 			if (!f[j].Open(file))
 				ok = false;
 		}
-		
-		// Initialize codec if not provided (use default from A/B harness selection).
-		if (!codec) {
-			codec = CreateBitmapVarintCodec();  // Matches "RECOMMENDATION: bitmapvarint" from tmp/codec-ab.txt audit trail
-			if (!codec) {
-				Cout() << "WARNING: Cannot initialize codec for compressed write\n";
-			}
-		}
-		
+
+		// TASK #23 FIX (safety gate): NO auto codec creation here. A nullptr
+		// codec means legacy raw-f64 writes -- the compress_v2=false gate at
+		// both construction sites depends on this staying nullptr. The previous
+		// version silently replaced nullptr with bitmapvarint, which would have
+		// compressed every import regardless of the config flag (nothing could
+		// read those files back before task #23 landed).
+
 		// Log initialization state with context about which symbol/scale being used.
 		if (!sym_name_for_logging.IsEmpty()) {
-			LOG("CacheRowWriter initialized: sym=" + sym_name_for_logging + 
-			    " scale=×" + IntStr(point_scale) + 
-			    " codec=" + (codec ? codec->Name() : String("(none)")));
+			String mode = codec ? String("compressed") : String("legacy-raw-f64");
+			LOG("CacheRowWriter initialized: sym=" + sym_name_for_logging +
+			    " scale=x" + IntStr(point_scale) +
+			    " codec=" + String(codec ? codec->Name() : "(none)") +
+			    " mode=" + mode);
+		}
+	}
+
+	~CacheRowWriter() {
+		// Persist sidecar indexes ONLY for a fully successful compressed run
+		// (task #23). A failed/partial run leaves NO sidecar => readers treat
+		// the directory as legacy; the ok flag already surfaces the failure at
+		// import level. Half-indexed stores are worse than none: refuse by
+		// omission rather than publish an index that lies.
+		if (!codec || !ok || written <= 0)
+			return;
+		for (int j = 0; j < 6; j++) {
+			if (j == kTimeBuf || ents[j].IsEmpty())
+				continue;
+			if (!WriteV2Index(V2IndexPathOf(fpath[j]), point_scale, ents[j]))
+				Cout() << "ERROR: V2 index write failed sym=" + sym_name_for_logging +
+				       " file=" + fpath[j] + "\n";
 		}
 	}
 
@@ -681,31 +716,51 @@ struct CacheRowWriter {
 		bool use_compression = (codec != nullptr); // Fall back to legacy path if no codec available
 		
 		if (use_compression) {
-			// Convert each buffer chunk from double→int64 before encoding.
+			// TASK #23 sequential blob append: NO Seek on compressed files --
+			// blobs stack from offset 0 and pos[j] tracks each file's frontier
+			// (the old Seek(base*sizeof(double)) desynchronized after chunk 1
+			// because blob lengths vary with data entropy).
 			for (int j = 0; j < 6; j++) {
-				f[j].Seek(base * sizeof(double));  // Maintain compatibility for now—actual offset tracking TBD
-				
-				// Quantize values by multiplying through scale factor.
+				if (j == kTimeBuf) {
+					// §3 contract: the time column stays raw shared-grid f64
+					// forever -- fixed-width Seek+Put exactly like legacy.
+					f[j].Seek(base * sizeof(double));
+					f[j].Put(col[j], fill * sizeof(double));
+					continue;
+				}
+
+				// Quantize with ROUNDING (task #23 fix): plain truncation lost
+				// a unit whenever col*scale landed a hair below an integer tick
+				// in floating point (e.g. 108370.9999999 -> 108370 = 1e-5 price
+				// error). Round-half-away-from-zero, no libm dependency games.
 				Vector<int64> quantized(fill);
 				for (int i = 0; i < fill; i++) {
-					quantized[i] = (int64)(col[j][i] * point_scale);
+					double s = col[j][i] * (double)point_scale;
+					quantized[i] = (int64)(s >= 0 ? s + 0.5 : s - 0.5);
 				}
-				
+
 				CodecBlob encoded_blob;
 				if (!codec->EncodeBlock(quantized.Begin(), fill, encoded_blob)) {
 					ok = false;
-					Cout() << "ERROR: Codec encode failed for sym=" + sym_name_for_logging + 
+					Cout() << "ERROR: Codec encode failed for sym=" + sym_name_for_logging +
 					       " buffer=" + IntStr(j) + " rows=" + IntStr(fill) + "\n";
 					break;
 				}
-				
-				// Write compressed blob bytes sequentially to disk (variable-length layout).
-				for (unsigned b_idx = 0; b_idx < encoded_blob.Size(); b_idx++) {
-					unsigned char byte_val = encoded_blob.At(b_idx);
-					f[j].Put(&byte_val, 1);
-				}
+
+				// Block-boundary index entry (offset/len/rows) then the blob
+				// bytes themselves; the sidecar materializes in ~CacheRowWriter.
+				V2IdxEntry e((long long)pos[j], (long long)encoded_blob.Size(), fill);
+				ents[j].Add(e);
+				pos[j] += encoded_blob.Size();
+
+				// Disk boundary: put moves BYTES; Vector<unsigned> elements are
+				// 4 bytes wide -- pack via ExtractBytes or the stream corrupts
+				// (trap documented on CodecBlob::ExtractBytes, hit in #23 build 1).
+				Vector<unsigned char> pack;
+				encoded_blob.ExtractBytes(pack);
+				f[j].Put(pack.Begin(), pack.GetCount());
 			}
-			
+
 			written += fill;
 			fill = 0;
 		} else {
@@ -722,6 +777,252 @@ struct CacheRowWriter {
 
 	long long Rows() const { return written + fill; }
 };
+
+// ============================================================================
+// Storage-v2 P3 task #23: -v2rt headless round-trip harness (declared in
+// CacheV2.h). Drives the REAL CacheRowWriter above and the REAL CacheV2 reader
+// primitives end-to-end -- no duplicated logic, production paths only. Ground
+// truth is tick-grid exact: prices are integer-tick/1e5 doubles, volumes
+// integer, flags 0/1 -- precisely the domain where the v2 precision contract
+// guarantees bit-exact round-trips (D-P3-23-6 in tmp/12-p3-worklog.md).
+// Optional token[0]: row count override (default 200000 = multi-blob corpus
+// crossing the CH=65536 boundary three times plus a partial tail chunk).
+// ============================================================================
+static void V2RoundTripRunImpl(const Vector<String>& tokens) {
+	Cout() << "V2RT: Starting compressed-cache round-trip verification...\n";
+
+	int rows = 200000;
+	if (!tokens.IsEmpty()) {
+		int n = ScanInt(tokens[0]);
+		if (n > 0)
+			rows = n;
+	}
+
+	// ---- ground truth (writer column order: open low high vol time new) ----
+	Vector<double> src[6];
+	for (int j = 0; j < 6; j++)
+		src[j].SetCount(rows);
+	long long tick = 108371;
+	for (int k = 0; k < rows; k++) {
+		tick += (long long)((k * 2654435761u) % 11u) - 5;   // deterministic integer wander
+		src[0][k] = (double)tick / 100000.0;
+		src[1][k] = (double)(tick - 3) / 100000.0;
+		src[2][k] = (double)(tick + 5) / 100000.0;
+		src[3][k] = (double)((k * 37) % 101);
+		src[4][k] = 1700000000.0 + (double)k * 60.0;
+		src[5][k] = (k % 7 == 0) ? 1.0 : 0.0;
+	}
+
+	int checks = 0, fails = 0;
+	String root = GetOverlookFile("v2rt");
+	String dir = AppendFileName(root, "store");
+	String dirlg = AppendFileName(root, "store_legacy");
+	RealizeDirectory(dir);
+	RealizeDirectory(dirlg);
+
+	static const int kCompressedCols[5] = { 0, 1, 2, 3, 5 };   // everything except time (4)
+
+	// ---- Phase W: production writer, compressed mode ----
+	{
+		CacheRowWriter w(dir, CreateBitmapVarintCodec(), 100000, "V2RT");
+		checks++;
+		if (!w.ok) {
+			fails++;
+			Cout() << "V2RT FAIL: writer reports not-ok\n";
+		}
+		for (int k = 0; k < rows; k++)
+			w.Add(src[0][k], src[1][k], src[2][k], src[3][k], src[4][k], src[5][k]);
+		w.Flush();
+	}   // ~CacheRowWriter persists the five sidecar indexes here
+
+	// ---- structural assertions: sidecar iff compressed; time stays raw ----
+	Vector<long long> sizes;
+	sizes.SetCount(6);
+	for (int j = 0; j < 6; j++) {
+		String fp = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+		FileIn probe(fp);
+		checks++;
+		if (!probe.IsOpen()) {
+			fails++;
+			Cout() << "V2RT FAIL: missing value file " << fp << "\n";
+			continue;
+		}
+		sizes[j] = probe.GetSize();
+		bool has_idx = HasV2Index(fp);
+		if (j == 4) {   // kTimeBuf: raw fixed-width, NO sidecar, ever
+			if (has_idx) {
+				fails++;
+				Cout() << "V2RT FAIL: time column got a sidecar (must stay raw)\n";
+			}
+			if (sizes[4] != (long long)rows * 8) {
+				fails++;
+				Cout() << "V2RT FAIL: time file not fixed-width (" << IntStr64(sizes[4])
+				       << " != " << IntStr64((long long)rows * 8) << ")\n";
+			}
+		}
+		else {
+			if (!has_idx) {
+				fails++;
+				Cout() << "V2RT FAIL: compressed column missing sidecar: " << fp << "\n";
+			}
+		}
+	}
+
+	// ---- Phase R1: whole-file decode exactness (compressed columns) ----
+	for (int ci = 0; ci < 5; ci++) {
+		int j = kCompressedCols[ci];
+		String fp = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+		Vector<double> got;
+		checks++;
+		if (!ReadV2All(fp, got) || got.GetCount() != rows) {
+			fails++;
+			Cout() << "V2RT FAIL: ReadV2All col " << IntStr(j) << " refused/short ("
+			       << IntStr(got.GetCount()) << "/" << IntStr(rows) << ")\n";
+			continue;
+		}
+		int bad = -1;
+		for (int k = 0; k < rows; k++)
+			if (got[k] != src[j][k]) { bad = k; break; }
+		if (bad >= 0) {
+			fails++;
+			Cout() << "V2RT FAIL: col " << IntStr(j) << " first mismatch at row "
+			       << IntStr(bad) << "\n";
+		}
+	}
+	// time column: plain fixed-width read-back must equal source bit-exactly
+	{
+		String fp = AppendFileName(dir, Format("%d-%d-%d.bin", 0, 4, 0));
+		FileIn in(fp);
+		checks++;
+		if (!in.IsOpen()) {
+			fails++;
+			Cout() << "V2RT FAIL: time file unreadable\n";
+		}
+		else {
+			Vector<double> t;
+			t.SetCount(rows);
+			int got_n = in.Get(t.Begin(), rows * (int)sizeof(double));
+			if (got_n != rows * (int)sizeof(double)) {
+				fails++;
+				Cout() << "V2RT FAIL: time short read\n";
+			}
+			else {
+				int bad = -1;
+				for (int k = 0; k < rows; k++)
+					if (t[k] != src[4][k]) { bad = k; break; }
+				if (bad >= 0) {
+					fails++;
+					Cout() << "V2RT FAIL: time mismatch at row " << IntStr(bad) << "\n";
+				}
+			}
+		}
+	}
+
+	// ---- Phase R2: windowed range reads across blob boundaries ----
+	// Shapes mirror EnsureRange spans: extremes, blob-boundary straddles at
+	// the CH=65536 seams, and deterministic pseudo-random mid-size windows.
+	Vector<int> qlo, qhi;
+	qlo.Add(0);            qhi.Add(0);                       // single first row
+	qlo.Add(rows - 1);     qhi.Add(rows - 1);                // single last row
+	if (rows > 65546) {
+		qlo.Add(65530);     qhi.Add(65540);                  // straddle blob seam 1
+		qlo.Add(131068);    qhi.Add(131080);                 // straddle blob seam 2
+	}
+	if (rows > 200) {
+		for (int q = 0; q < 16; q++) {
+			int lo = (int)((q * 2654435761u) % (unsigned)(rows - 1));
+			int span = 1 + (int)((q * 7919u) % 300u);
+			int hi = lo + span;
+			if (hi > rows - 1)
+				hi = rows - 1;
+			qlo.Add(lo);
+			qhi.Add(hi);
+		}
+	}
+	for (int q = 0; q < qlo.GetCount(); q++) {
+		int j = kCompressedCols[q % 5];                      // rotate across columns
+		String fp = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+		Vector<double> got;
+		checks++;
+		if (!ReadV2Range(fp, qlo[q], qhi[q], got) || got.GetCount() != qhi[q] - qlo[q] + 1) {
+			fails++;
+			Cout() << "V2RT FAIL: range read [" << IntStr(qlo[q]) << ".." << IntStr(qhi[q])
+			       << "] col " << IntStr(j) << " refused/short\n";
+			continue;
+		}
+		int bad = -1;
+		for (int k = qlo[q]; k <= qhi[q]; k++)
+			if (got[k - qlo[q]] != src[j][k]) { bad = k; break; }
+		if (bad >= 0) {
+			fails++;
+			Cout() << "V2RT FAIL: range col " << IntStr(j) << " mismatch at row "
+			       << IntStr(bad) << "\n";
+		}
+	}
+
+	// ---- Phase R3: legacy regression (nullptr codec must stay raw f64) ----
+	{
+		CacheRowWriter w(dirlg, nullptr, 100000, "V2RT-LG");
+		checks++;
+		if (!w.ok) {
+			fails++;
+			Cout() << "V2RT FAIL: legacy writer not-ok\n";
+		}
+		for (int k = 0; k < rows; k++)
+			w.Add(src[0][k], src[1][k], src[2][k], src[3][k], src[4][k], src[5][k]);
+		w.Flush();
+	}
+	for (int j = 0; j < 6; j++) {
+		String fp = AppendFileName(dirlg, Format("%d-%d-%d.bin", 0, j, 0));
+		checks++;
+		if (HasV2Index(fp)) {
+			fails++;
+			Cout() << "V2RT FAIL: legacy run produced a sidecar (" << fp << ")\n";
+			continue;
+		}
+		FileIn in(fp);
+		if (!in.IsOpen() || in.GetSize() != (long long)rows * 8) {
+			fails++;
+			Cout() << "V2RT FAIL: legacy col " << IntStr(j) << " wrong size/missing\n";
+			continue;
+		}
+		Vector<double> g;
+		g.SetCount(rows);
+		int got_n = in.Get(g.Begin(), rows * (int)sizeof(double));
+		if (got_n != rows * (int)sizeof(double)) {
+			fails++;
+			Cout() << "V2RT FAIL: legacy col " << IntStr(j) << " short read\n";
+			continue;
+		}
+		int bad = -1;
+		for (int k = 0; k < rows; k++)
+			if (g[k] != src[j][k]) { bad = k; break; }
+		if (bad >= 0) {
+			fails++;
+			Cout() << "V2RT FAIL: legacy col " << IntStr(j) << " mismatch at row "
+			       << IntStr(bad) << "\n";
+		}
+	}
+
+	// ---- audit trail + verdict ----
+	FileOut audit(GetOverlookFile("v2rt.txt"));
+	if (audit.IsOpen()) {
+		audit << "# V2RT storage-v2 P3 task#23 round-trip verification\n";
+		audit << "# rows=" << IntStr(rows) << " scale=100000 codec=bitmapvarint\n";
+		for (int j = 0; j < 6; j++) {
+			String fp = AppendFileName(dir, Format("%d-%d-%d.bin", 0, j, 0));
+			audit << "# col " << IntStr(j) << " compressed_bytes=" << IntStr64(sizes[j])
+			      << " raw_f64_bytes=" << IntStr64((long long)rows * 8)
+			      << " sidecar=" << String(HasV2Index(fp) ? "yes" : "no") << "\n";
+		}
+		audit << "# checks=" << IntStr(checks) << " fails=" << IntStr(fails) << "\n";
+		audit.Close();
+		Cout() << "Audit written to: " << GetOverlookFile("v2rt.txt") << "\n";
+	}
+
+	Cout() << "V2RT: checks=" << IntStr(checks) << " fails=" << IntStr(fails)
+	       << " -> " << (fails == 0 ? "PASS" : "FAIL") << "\n";
+}
 
 struct TickSeq {
 	typedef HistoricalDataImport::Tick Rec;
@@ -1054,6 +1355,16 @@ String FindCacheDir(const String& croot, int sym_id, int tfi, String& why) {
 
 } // anonymous namespace
 
+// External-linkage entry point declared in CacheV2.h (-v2rt CLI mode, P3 #23).
+// The harness body lives inside this file's big anonymous namespace beside
+// CacheRowWriter (it must see the REAL production writer), so this thin
+// wrapper supplies main.obj with the symbol -- without it the link fails
+// LNK2019 (hit once, fixed here; anonymous-namespace members are invisible
+// across TUs by design).
+void V2RoundTripRun(const Vector<String>& tokens) {
+	V2RoundTripRunImpl(tokens);
+}
+
 // Apply one completed aggregation bucket against the ascending grid: every
 // slot <= B.t receives the carried bar values (slot == B.t is flagged is_new),
 // stamped into the chunked value files plus the provenance writer. Exact-match
@@ -1158,9 +1469,10 @@ void HistoricalDataImport::ExportToCache() {
 		GetPointScaleForSymbol(name, point_scale);  // Populates point_scale based on predefined catalog or warns if not found
 		
 		// Storage-v2 P3 safety gate: compression engages ONLY with compress_v2=1.
-		// Reader-side support (LoadCache/Get decode path) is P3 tasks #23/#24 and
-		// does not exist yet; D1 migration purges old caches, so an ungated writer
-		// would leave dirs nothing can load. nullptr codec => legacy raw f64 path.
+		// Reader side landed with task #23 (CacheV2 sidecar index + windowed/whole
+		// decode in CacheBudget); enabling stays gated until the task #24 purge &
+		// re-export migration runs over pre-existing cache dirs. nullptr codec =>
+		// legacy raw f64 path, byte-identical to pre-P3 behavior.
 		ColumnCodec* v2codec = Config::compress_v2 ? CreateBitmapVarintCodec() : nullptr;
 		CacheRowWriter w(cdir, v2codec, point_scale, name);  // Pass symbol context for logging warnings
 		if (!w.ok) {

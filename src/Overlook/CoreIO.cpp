@@ -1,4 +1,5 @@
 #include "Overlook.h"
+#include "CacheV2.h"      // storage-v2 P3 #23: HasV2Index guard in Put()
 
 namespace Overlook {
 
@@ -211,6 +212,20 @@ void CoreIO::Put(Stream& out, const String& dir, int subcore_id) {
 			Buffer& buf = output.buffers[j];
 
 			String file = AppendFileName(dir, Format("%d-%d-%d.bin", i, j, subcore_id));
+
+			// Storage-v2 task #23 (named refusal, D12 discipline): runtime dirty-row
+			// persistence writes fixed-width f64 spans via Seek(begin*8); compressed
+			// stores are variable-length blobs behind a sidecar index. Writing raw
+			// spans there would corrupt the store, so refuse BY NAME and keep rows
+			// RAM-resident. Proper v2 dirty-write support lands with the P3 #24
+			// migration work; v2 stores do not exist on disk yet (compress_v2 gate),
+			// so this guard is inert today.
+			if (HasV2Index(file)) {
+				ReleaseLog("COREPUT refuse v2-compressed buffer file=" + file +
+				           " -- dirty persistence unsupported; rows stay RAM-resident");
+				continue;
+			}
+
 			FileAppend out(file);
 			if (!out.IsOpen())
 				continue;

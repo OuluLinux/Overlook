@@ -25,6 +25,7 @@ INI_INT(server_port, 17001, "Server listening port");
 INI_INT(server_max_sessions, 100, "Server max simultaneous client sessions");
 INI_STRING(server_title, "Unnamed server", "Server title");
 INI_INT(mem_budget_mb, 1024, "Hard cap (MB) on resident runtime cache memory in interactive sessions; 0 or less = unlimited");
+INI_BOOL(compress_v2, false, "Storage-v2 P3: write compressed value columns on -import (OFF until reader-side support lands -- tasks 23/24)");
 
 INI_BOOL(email_enable, false, "Enable email autochartist events");
 INI_STRING(email_user, "", "Email username");
@@ -353,15 +354,77 @@ static void VenueRegistryRun(const Vector<String>& tokens) {
 // No System/MetaTrader dependency -- pure computational workload runnable
 // head-right-away like venues/hstinfo above.
 // ============================================================================
-static void CodecbenchRun(const Vector<String>& /*tokens*/) {
+static void CodecbenchRun(const Vector<String>& tokens) {
 	Cout() << "CODECBENCH: Starting A/B codec benchmark...\n";
-	
+
 	// Register both codecs via factory functions (idempotent; safe to call multiple times).
 	ColumnCodec* bitmap_codec = CreateBitmapVarintCodec();
 	ColumnCodec* huffman_codec = CreateHuffmanDeltaCodec();
-	
+
 	if (!bitmap_codec || !huffman_codec) {
 		Cout() << "CODECBENCH ERROR: Failed to register codecs\n";
+		return;
+	}
+
+	// TEMP(diag): `-codecbench dbg` runs a fixed micro-case with full byte-level
+	// dumps -- pinpoints exactly where encode/decode diverge instead of guessing
+	// from aggregate harness results. `-codecbench dbg trending` mirrors the
+	// harness's exact TRENDING/block=100 case and reports first divergences.
+	if (!tokens.IsEmpty() && tokens[0] == "dbg") {
+		bool mirror_trending = tokens.GetCount() > 1 && tokens[1] == "trending";
+		if (mirror_trending) {
+			const int N = 100;
+			Vector<int64> td(N);
+			uint64 rs = 123456789ULL;
+			int64 carry = 100000;
+			for (int i = 0; i < N; i++) {
+				rs = rs * 6364136223846793005ULL + 1442695040888963407ULL;
+				carry += (rs % 10) - 3;
+				td[i] = carry;
+			}
+			CodecBlob enc;
+			bool eok = bitmap_codec->EncodeBlock(td.Begin(), N, enc);
+			Cout() << "DBG-T encode ok=" << (eok ? 1 : 0) << " blob=" << enc.Size() << "\n";
+			// Byte-indexed dump: reveals header/anchor/bitmap/payload boundaries.
+			Cout() << "DBG-T bytes:";
+			for (unsigned i = 0; i < enc.Size(); i++)
+				Cout() << " [" << i << "]=" << IntStr((int)enc.At(i));
+			Cout() << "\n";
+			// Expected structure ground truth computed independently:
+			int expect_changed = 0;
+			for (int i = 1; i < N; i++)
+				if (td[i] != td[i - 1]) expect_changed++;
+			int expect_bitmap_bytes = (N + 7) / 8;
+			Cout() << "DBG-T expect: changed_rows=" << expect_changed
+			       << " bitmap_bytes=" << expect_bitmap_bytes
+			       << " anchor_zigzag=" << IntStr((int)((uint64)td[0] * 2)) << "(approx)\n";
+			Vector<int64> dec(N);
+			bool dok = bitmap_codec->DecodeBlock(enc, &dec[0]);
+			Cout() << "DBG-T decode ok=" << (dok ? 1 : 0) << "\n";
+			int shown = 0;
+			for (int i = 0; i < N && shown < 10; i++) {
+				if (dec[i] != td[i]) {
+					Cout() << "DBG-T row " << i << ": in=" << td[i] << " out=" << dec[i] << "\n";
+					shown++;
+				}
+			}
+			if (shown == 0)
+				Cout() << "DBG-T: ALL MATCH\n";
+			return;
+		}
+		int64 series[8] = { 10, 12, 12, 7, -5, 0, 100000, -100000 };
+		CodecBlob enc;
+		bool eok = bitmap_codec->EncodeBlock(series, 8, enc);
+		Cout() << "DBG encode ok=" << (eok ? 1 : 0) << " blob_size=" << enc.Size() << "\nDBG blob bytes:";
+		for (unsigned i = 0; i < enc.Size(); i++)
+			Cout() << " " << IntStr((int)enc.At(i));   // decimal -- Format("%02X") hits the known Value-ambiguity trap
+		Cout() << "\n";
+		int64 out[8] = { 0 };
+		bool dok = bitmap_codec->DecodeBlock(enc, out);
+		Cout() << "DBG decode ok=" << (dok ? 1 : 0) << "\n";
+		for (int i = 0; i < 8; i++)
+			Cout() << "DBG row " << i << ": in=" << series[i] << " out=" << out[i]
+			       << (series[i] == out[i] ? " MATCH" : " MISMATCH") << "\n";
 		return;
 	}
 	

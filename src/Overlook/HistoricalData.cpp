@@ -1157,7 +1157,12 @@ void HistoricalDataImport::ExportToCache() {
 		int64 point_scale = 100000; // Default assuming 5-digit FX convention dominates corpus
 		GetPointScaleForSymbol(name, point_scale);  // Populates point_scale based on predefined catalog or warns if not found
 		
-		CacheRowWriter w(cdir, CreateBitmapVarintCodec(), point_scale, name);  // Pass symbol context for logging warnings
+		// Storage-v2 P3 safety gate: compression engages ONLY with compress_v2=1.
+		// Reader-side support (LoadCache/Get decode path) is P3 tasks #23/#24 and
+		// does not exist yet; D1 migration purges old caches, so an ungated writer
+		// would leave dirs nothing can load. nullptr codec => legacy raw f64 path.
+		ColumnCodec* v2codec = Config::compress_v2 ? CreateBitmapVarintCodec() : nullptr;
+		CacheRowWriter w(cdir, v2codec, point_scale, name);  // Pass symbol context for logging warnings
 		if (!w.ok) {
 			ReportLn("  WARNING " + name + ": value files unwritable in " + cdir
 			         + " -- M1 cache NOT stored");
@@ -1328,7 +1333,12 @@ void HistoricalDataImport::ExportToCache() {
 				int64 point_scale = 100000; // Default assuming 5-digit FX convention dominates corpus
 				GetPointScaleForSymbol(name, point_scale);  // Populates point_scale based on predefined catalog or warns if not found
 				
-				CacheRowWriter w(cdir, CreateBitmapVarintCodec(), point_scale, name);  // Pass symbol context for logging warnings
+				// Storage-v2 P3 safety gate: compression engages ONLY with compress_v2=1.
+				// Reader-side support (LoadCache/Get decode path) is P3 tasks #23/#24 and
+				// does not exist yet; D1 migration purges old caches, so an ungated writer
+				// would leave dirs nothing can load. nullptr codec => legacy raw f64 path.
+				ColumnCodec* v2codec = Config::compress_v2 ? CreateBitmapVarintCodec() : nullptr;
+				CacheRowWriter w(cdir, v2codec, point_scale, name);  // Pass symbol context for logging warnings
 				if (!w.ok) {
 					ReportLn("  WARNING " + name + " tf=" + IntStr(tfi)
 					         + ": value files unwritable in " + cdir + " -- NOT stored");

@@ -121,8 +121,12 @@ public:
 protected:
 	// Shared header parse used by subclasses & registry validation: verifies
 	// magic/framing basics then reports declared row count. Advances nothing
-	// beyond header consumption itself.
+	// beyond header consumption itself. The 4-arg overload ALSO reports the
+	// exact byte offset where the scheme body starts (varint count width
+	// varies per blob -- callers need this to position their own cursor;
+	// without it a fresh cursor re-reads magic as body data).
 	static bool ParseHeader(const CodecBlob& blob, unsigned expect_tag, int& out_count);
+	static bool ParseHeader(const CodecBlob& blob, unsigned expect_tag, int& out_count, int& out_body_pos);
 };
 
 // Registry of compiled-in codecs keyed by persisted tag. Lookup by tag walks

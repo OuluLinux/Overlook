@@ -43,6 +43,13 @@ extern Upp::IniString server_title;
 // hatch). Batch/CLI modes switch the budget manager off entirely regardless.
 extern Upp::IniInt mem_budget_mb;
 
+// Storage-v2 P3: write v2-compressed value columns on -import instead of raw
+// f64. DEFAULT OFF until the reader side (P3 tasks #23/#24: LoadCache/Get
+// decode path + block index) lands -- D1 migration is purge-and-re-export, so
+// enabling this before readers exist would destroy working caches with
+// files nothing can load. See tmp/12-p3-worklog.md.
+extern Upp::IniBool compress_v2;
+
 extern Upp::IniBool email_enable;
 extern Upp::IniString email_user;
 extern Upp::IniString email_pass;

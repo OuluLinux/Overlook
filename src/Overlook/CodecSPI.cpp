@@ -107,6 +107,17 @@ void WriteSharedHeader(ColumnCodec& self, int count, CodecBlob& out) {
 } // anonymous namespace
 
 bool ColumnCodec::ParseHeader(const CodecBlob& blob, unsigned expect_tag, int& out_count) {
+	int body_pos = 0;
+	return ParseHeader(blob, expect_tag, out_count, body_pos);
+}
+
+// Body-position-reporting overload. The varint row-count width varies per
+// blob, so callers cannot hardcode the header length -- they need the exact
+// byte offset where the scheme body starts. WITHOUT this, a fresh cursor at
+// pos 0 re-reads the magic bytes as scheme data (root cause of the universal
+// decode failures observed by the P2 task#21 harness: 'ZOCOD' decoded as a
+// bogus anchor varint, every downstream row misaligned).
+bool ColumnCodec::ParseHeader(const CodecBlob& blob, unsigned expect_tag, int& out_count, int& out_body_pos) {
 	BlobCursor c(blob);
 	unsigned m0, m1, m2, m3;
 	if (!c.Peek(m0) || !c.Skip()) return false;
@@ -125,6 +136,7 @@ bool ColumnCodec::ParseHeader(const CodecBlob& blob, unsigned expect_tag, int& o
 	if (!ReadVarUInt(c, cnt)) return false;
 	if (cnt > (uint64)0x7FFFFFFF) return false;               // absurd-width guard without <climits> dependency
 	out_count = (int)cnt;
+	out_body_pos = c.pos;                                    // cursor sits exactly at scheme body start
 	return true;
 }
 
@@ -171,10 +183,11 @@ public:
 	}
 
 	bool DecodeBlock(const CodecBlob& blob, int64* window_out) override {
-		int total;
-		if (!ParseHeader(blob, Tag(), total)) return false;
+		int total, body_pos;
+		if (!ParseHeader(blob, Tag(), total, body_pos)) return false;
 		if (!window_out && total > 0) return false;
 		BlobCursor c(blob);
+		c.pos = body_pos;   // skip shared header -- a fresh cursor would re-read magic bytes as body data
 
 		uint64 anchor_u;
 		if (!ReadVarUInt(c, anchor_u)) return false;
@@ -183,20 +196,29 @@ public:
 		if (total == 1) return true;
 
 		int bitmap_bytes = (total + 7) / 8;
+		// TWO-PHASE read, matching the encoder's BLOCKED layout: ALL bitmap
+		// bytes first, THEN the concatenated payload varints. The previous
+		// single-loop version read each byte's deltas INLINE (byte -> deltas
+		// -> next byte), which only coincides with the wire format when the
+		// whole block fits one bitmap byte (count <= 8) -- that is why the
+		// 8-row micro-case passed while every larger block corrupted at row 1
+		// (first delta read from bitmap byte #2 instead of the payload area).
+		Vector<unsigned> bitmap(bitmap_bytes);
 		for (int bi = 0; bi < bitmap_bytes; bi++) {
 			unsigned byte_val;
 			if (!c.Peek(byte_val) || !c.Skip()) return false;
-			for (int bit = 0; bit < 8; bit++) {
-				int row = bi * 8 + bit;
-				if (row >= total) break;
-				if (row == 0) continue;                      // covered above
-				if (byte_val & (1u << bit)) {
-					int64 delta;
-					if (!ReadVarInt(c, delta)) return false;
-					carry += delta;
-				}
-				window_out[row] = carry;
+			bitmap[bi] = byte_val;
+		}
+		// Second pass: rows in ascending order; set bit -> consume one payload
+		// varint, unset bit -> inherit carry. Exactly mirrors EncodeBlock's
+		// "bitmap first, then changed-row deltas" emission order.
+		for (int row = 1; row < total; row++) {
+			if (bitmap[row >> 3] & (1u << (row & 7))) {
+				int64 delta;
+				if (!ReadVarInt(c, delta)) return false;
+				carry += delta;
 			}
+			window_out[row] = carry;
 		}
 		return true;                                        // no trailing garbage check needed: length authoritative
 	}
@@ -347,10 +369,11 @@ public:
 	}
 
 	bool DecodeBlock(const CodecBlob& blob, int64* window_out) override {
-		int total;
-		if (!ParseHeader(blob, Tag(), total)) return false;
+		int total, body_pos;
+		if (!ParseHeader(blob, Tag(), total, body_pos)) return false;
 		if (!window_out && total > 0) return false;
 		BlobCursor c(blob);
+		c.pos = body_pos;   // skip shared header -- a fresh cursor would re-read magic bytes as body data
 
 		// Parse anchor carrying absolute reconstruction base point.
 		uint64 anchor_u;

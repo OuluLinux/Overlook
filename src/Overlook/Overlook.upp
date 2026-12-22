@@ -59,6 +59,8 @@ file
 	Provenance.cpp,
 	VenueRegistry.h,
 	VenueRegistry.cpp,
+	CodecSPI.h,
+	CodecSPI.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

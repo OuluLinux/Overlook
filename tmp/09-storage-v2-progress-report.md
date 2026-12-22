@@ -1,0 +1,104 @@
+# Storage v2 implementation progress report
+
+Master tracking file for the nine-phase storage-v2 execution (doc: `tmp/08-storage-architecture.md`,
+mgr phases 7–15 / tasks 17–34 of OuluLinux/Overlook). Per-phase detail lives in numbered worklog
+files beside this one; summaries are merged back here as phases complete.
+
+Execution model (Seppo directive 2026-12-22): orchestrator launches generalist/sub-agents,
+preferably few simultaneously. Always release-build for verification; commit after every task.
+
+| Phase | Mgr | Tasks | Status |
+|-------|-----|-------|--------|
+| P1 Venue detection & registry | 7 | 17, 18 | **DONE** (2026-12-22) — commits cc4b8c4, 782209a |
+| P2 Codec SPI + encoders + A/B | 8 | 19, 20, 21 | **DONE** (2026-12-22) — commits 624ce56 (task 19), bc33bb2 (task 20), d29a779 (task 21), 222e081 (decode fixes); **18/18 round-trips OK verified** after fixing two framing bugs (header cursor misalignment + interleaved-vs-blocked bitmap layout); default = bitmapvarint per measured ratios 0.128–0.161 |
+| P3 Class-A v2 format + migration | 9 | 22, 23, 24 | **Task #22 DONE** (33bf4d2 write path + 222e081 compress_v2 safety gate, default OFF until reader-side lands); tasks #23/#24 (LoadCache ZOCOD decode + purge-and-reexport migration) pending; full record in tmp/12-p3-worklog.md |
+| P4 Tiering L1 cache | 10 | 25, 26 | pending |
+| P5 Sub-M1 store + S1 recorder | 11 | 27, 28, 29 | pending |
+| P6 Windowing modes + scratch | 12 | 30, 31 | pending |
+| P7 Indicator-value cache | 13 | 32 | pending |
+| P8 Multi-broker routing | 14 | 33 | pending |
+| P9 Rendering boundary | 15 | 34 | pending |
+
+## Standing constraints carried into every phase
+
+- Headless-first (§13): core logic ships headless (CLI/headless verification path) before any GUI work.
+- Compressed variable-length persistence ONLY; chunked/iterator decode API mandatory (lab A2/A4).
+- No cross-broker fallback routing anywhere — named-reason refusal only (D12, confirmed).
+- f64 only in RAM working windows; conversion happens at tier/consumer boundaries, never in storage.
+- Verification evidence goes into worklog/report files (import-report-style audit streams), never chat-only claims.
+- Commit after every completed task (repo: Overlook, branch main).
+
+---
+
+## P1 — Venue detection & registry (tasks 17, 18) — IN PROGRESS
+
+Started 2026-12-22. Orchestrated via background fork ("p1"); live worklog: `tmp/10-p1-worklog.md`.
+
+Scope recap (doc §2 D7 + §10 detection half):
+
+- Task 17: scan `%APPDATA%\MetaQuotes\Terminal\<id>` data roots; rank venues by data
+  freshness/completeness (HstFile-based inventory; completeness = symbol coverage × depth);
+  probe live script ports (RPC :42000 family, file-server = RPC+100 per
+  DataBridgeCommon.cpp:218); emit ranked table + audit report file.
+- Task 18: confirm-once venue registry persisted in config (`overlook.ini`, reusing the
+  `ResolveHstDir` ini precedent); default-broker picked explicitly from the account-list
+  right-click menu (D12) — headless CLI equivalent first if GUI surface is not yet identified.
+
+Verified code anchors as of kickoff:
+
+- `src/Overlook/main.cpp` — CLI flag parsing area; `ResolveHstDir()` (~line 245) shows the
+  ini read/write precedent via `GetOverlookFile("overlook.ini")`; one hardcoded terminal
+  history dir (`...\Terminal\92DAB93DBAC329BD7B85E6ED8915F64F\history\Weltrade-Demo`).
+- `src/Overlook/HistoricalData.h:108` — `HstFile::ReadHeader(path, sym, tf_min)`;
+  `HstFile::Inventory(dir, outfile)` used by existing `-hstinfo`.
+- `src/Overlook/DataBridgeCommon.cpp:218` — `sock.Connect(mt.GetAddr(), mt.GetPort() + 100)`.
+- Release build recipe: `tmp/build-rel.bat` (add `--release src\Overlook`).
+
+_(results to be appended on completion)_
+
+Baseline probes recorded by orchestrator 2026-12-22 (pre-fork):
+
+- Repo HEAD at kickoff: `fa9e4a6` (P3 seeding commit) on main; no dirty tracked files.
+- `%APPDATA%\MetaQuotes\Terminal\` contains TWO candidate roots plus shared dirs:
+  - `92DAB93DBAC329BD7B85E6ED8915F64F` — MT4 layout (config/history/logs/MQL4/profiles/
+    templates/tester + origin.txt); provider folder `history\Weltrade-Demo` present →
+    this is the scan's must-hit venue.
+  - `982ADF22C7D4C6550E6794872457D9FE` — **MT5 layout** (MQL5/bases/Tester/llm-agent,
+    NO root-level history\) — scanner must detect and classify it rather than assume
+    MT4 structure; expected outcome is likely "recognized venue, MT5 history location
+    unresolved for P1 ranking" unless trivially derivable from `bases\`.
+  - Shared non-terminal dirs also present (`Common`, `Community`, `Help`) — must be
+    skipped without error.
+- Both MT roots carry an `origin.txt` worth reading during implementation (install provenance).
+
+### P1 results — verified by orchestrator 2026-12-22
+
+Commits on Overlook main: **cc4b8c4** (task 17 scan+ranking), **782209a** (task 18 registry+default).
+New module `src/Overlook/VenueRegistry.{h,cpp}` + main.cpp wiring; build script kept at tmp/build-p1-rel.bat;
+full audit trail in `tmp/10-p1-worklog.md`.
+
+Independent re-verification from `bin\`: `-venues list` renders ranked table exactly as claimed —
+rank1 `92DAB…` Weltrade-Demo MT4 (119 M1 syms, 6,458,101 est bars, newestBar 2026-12-21T17:44Z,
+rpc/fs LIVE/LIVE), rank2 `982ADF…` Afterprime MT5 depth-0 classified-not-assumed; shared dirs filtered;
+registry footer shows 2 confirmed venues with **Weltrade Demo [DEFAULT]** persisted across processes
+(proven via separate shell launches); unrelated ini keys intact. Est-bar geometry was cross-validated
+exact against `-hstinfo` parsed counts (EURUSD1.hst: 94,836 == 94,836) inside the fork's runs.
+
+CLI surface shipped (headless-first): `-venues [<op>]` with ops
+list / confirm / unconfirm / setdefault / unsetdefault, each mutation audited to `bin\tmp\venue-ops.txt`;
+named-refusal gate per D12 enforced everywhere (unknown/unconfirmed venue refused BY NAME;
+dangling default resolves to none; no fallback semantics anywhere in code path).
+
+Leftovers logged for follow-up phases (not blockers):
+1. **D12 GUI seam MISSING**: no account/broker-list widget exists in the app today — the
+   right-click "set default" belongs to a future venue-manager UX (natural home: phase-8 routing
+   task #33); CLI equivalents cover headless meanwhile. Fork recorded recommended wiring in worklog.
+2. Provider field stays empty when confirming purely via CLI (no scan coupling yet) — optional
+   enrichment later (`confirm --rescan`).
+3. Whole-ini rewrite is non-atomic (this U++ fork has no rename primitive) — accepted v1 risk, documented.
+
+Side-discovery while wrapping up (now part of standing toolkit, memory saved): remote Linux box
+`macmini-gentoo` @ 192.168.1.57 reachable passwordless; hosts the **winconn** agent session usable as
+cross-machine executor (protocol proven with a ping job round-trip 2026-12-22). Has full Aria checkout —
+this is the intended home of the D13 broker-spread scraper server when that task lands. See USER memory
+reference/linux-remote-winconn-agent.md.

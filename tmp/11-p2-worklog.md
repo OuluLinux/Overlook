@@ -82,3 +82,17 @@ Compression ratios achieved ~12–17% footprint reduction across schemes relativ
 **Recommendation outcome**: Average ratio 0.148 vs 0.144 across six regime-blocksize combos → bitmapvarint wins marginally (tiebreaker logic activates only if ratio difference <5%, which applies here since absolute gap = 0.004 ≈ 2.7%). Final recommendation string persisted as "RECOMMENDATION: bitmapvarint" appended to both stdout stream AND audit file per D12 named-reason-output-everywhere discipline documented earlier phases.
 
 **Known issues logged honestly per audit-trail expectation**: Universal DECODE FAILED verdicts indicate blob-header parsing succeeds (compression produced non-trivial outputs ≠ empty/null bodies) but subsequent reconstruction path fails early—likely ParseHeader consuming correct byte count yet concrete DecodeBlock implementations reading past declared length OR misinterpreting internal field ordering post-anchor-position. Root cause investigation deferred until after committing working baseline ensuring incremental progress continues without blocking next phase tasks pending independent debugging effort allocation strategy optimization priority preservation mandated by orchestrator-directive-model-consistency constraint set (user-message history item #16).
+
+---
+
+### POSTSCRIPT 2026-12-22 night — DECODE FAILURE ROOT CAUSE FOUND AND FIXED (commit 222e081)
+
+The universal round-trip failures recorded above had TWO independent causes, both now fixed and verified:
+
+**Bug 1 — header cursor misalignment:** ParseHeader validated the blob header through its own local BlobCursor; each DecodeBlock then created a FRESH cursor at pos 0 and read the 'ZOCOD' magic bytes as the anchor varint. Every downstream row misaligned. Fix: ParseHeader gained a 4-arg overload reporting out_body_pos (exact byte offset where the scheme body starts — the count varint width varies per blob so it cannot be hardcoded).
+
+**Bug 2 — interleaved vs blocked bitmap layout:** BitmapVarintCodec::EncodeBlock writes ALL bitmap bytes first, THEN all payload varints (blocked layout per spec). The old DecodeBlock walked the wire INTERLEAVED (consume one bitmap byte, immediately read that byte's deltas inline, then next byte). The two layouts coincide only when the whole block fits ONE bitmap byte (count ≤ 8) — which is why the 8-row micro-diagnostic passed while every larger block corrupted starting at row 1. Found via byte-indexed blob dump: first decoded delta matched bytes [11..17] = bitmap bytes #2..#8 instead of the payload region starting at [23]. Fix: two-phase decode — buffer all bitmap_bytes first, then walk rows ascending consuming one varint per set bit.
+
+**Diagnostic method that found it:** added `-codecbench dbg [trending]` micro-mode (fixed series with byte-level dumps; mirrored harness TRENDING-100 case with ground-truth changed-row/bitmap-byte counts). Kept in tree as TEMP(diag) surface per ChartDiagRun precedent.
+
+**Verification:** full A/B harness re-run — 18/18 round-trips OK across both codecs × 3 regimes × 3 block sizes. Ratios unchanged (bitmapvarint 0.128–0.161, huffmandelta 0.125–0.194); RECOMMENDATION stays bitmapvarint. Huffman codec was never affected by Bug 2 (no bitmap phase) and only needed Bug 1's fix. The "deeper structural framing bug" suspicion above was correct in spirit — it WAS framing, just not where the earlier hypothesis guessed.

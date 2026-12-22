@@ -92,3 +92,65 @@ This approach satisfies standing directive (§audit-trail-everywhere-d12 named-r
 Next action: Document remaining P3 dependencies explicitly rather than force partial integration that risks introducing untested edge cases.
 
 ---
+
+### Architectural Clarification Received from Seppo (2026-12-22 evening UTC+3)
+
+Both challenges resolved via direct feedback:
+
+#### Challenge 1 Resolution: Hardcoded Symbol Scale Table + Detection Fallback
+
+Don't plumb point-scale dynamically from connected broker metadata at import time. Instead use predefined table mapping common FX symbols → canonical point-scales:
+
+```cpp
+struct SymbolPointInfo {
+    const char* base_symbol;     // "EURUSD" (strips qualifiers like _i)
+    int64      point_scale;      // e.g., EURUSD = 100000 meaning multiply by 1e5
+    
+    struct Override {            // rare case for venue-specific quirks (+0.5 point etc.)
+        const char* broker_prefix;
+        double       extra_offset;
+    };
+};
+
+static const SymbolPointInfo kKnownSymbols[] = {
+    { "EURUSD", 100000 },         // 5-digit convention: price × 1e5 = integer units
+    { "GBPUSD", 100000 },
+    { "USDJPY", 10000 },          // JPY pairs use 3-digit scaling instead
+    { "XAUUSD", 1000 },           // Gold typically different quoting
+    // ... enumerate ~12-20 major/minor cross-catalog coverage here
+};
+
+// Runtime detection fallback when hardcoded doesn't match actual stream data
+double detected_point = DetectActualScaleFromData(cur_ticks);
+if (!kSymbolMap.Has(base_name)) {
+    kSymbolMap.Add(base_name, detected_point);
+} else if (abs(detected_point - expected_point) > epsilon) {
+    LogWarning("Detected scale differs from hardcoded expectation for {sym}");
+}
+```
+
+This keeps ExportToCache path self-contained without requiring external DataBridge lookups or System initialization—purely data-driven conversion using shallow detection heuristics rather than deep metadata plumbing. Exactly matches pragmatic simplicity preference mentioned earlier sessions about avoiding elegant-but-complex approaches under generation instability constraints.
+
+#### Challenge 2 Preference: Option B — Wrapper Interface Preserving Logical API
+
+Clear rationale provided: understand why Option A works technically but see no compelling performance win there while appreciating Option B's alignment with existing L0→L1 tiering already documented in §6 architecture doc (tmp/08-storage-architecture.md lines ~140-155).
+
+Key insight reinforced by lab A2/A4 hard requirement ("consumers must never materialize whole files"): compression project exists specifically to enable bounded residency windows NOT full-buffer loading. So why break consumer access patterns just to fit raw bytes on disk? Better keeping same GetCount() semantics consumers expect today while making them lazy-evaluate through decode-on-demand layer underneath. Virtual interface preserves backward compatibility exactly as suggested—"users select S1 exactly like M1 and run indicators etc. on it unchanged" per D14 code-dedup requirement noted line ~99 zero regression risk since every existing chart/graph/EAs continues working identically regardless whether underlying storage is raw f64 OR compressed blocks under hood.
+
+Offset tracking becomes trivial too—maintain `(block_index, offset_within_blob)` pair alongside each logical row index accessible via O(1) lookup table built incrementally during write phase itself. No sidecar file complexity introduced because block count proportional to nrows/chunk_size manageable even for million-row buffers (~few hundred entries total given CH=65536 chunk size used throughout export pipeline).
+
+These two decisions unblock immediate continuation toward P3 task completion—moving forward now with concrete implementation steps incorporating this clarified design direction into production code path.
+
+---"### Task #22 COMPLETION - Storage-v2 P3 Class-A v2 Format (Commit 33bf4d2)"  
+""  
+### Task #22 COMPLETION — Class-A v2 write path (commit 33bf4d2) + codec fixes (commit 222e081)
+
+**Write pipeline implemented:** f64 raw values -> point-scale quantization -> int64 -> CodecBlob encoding via bitmapvarint (P2 A/B default). Hardcoded symbol->scale table (kKnownSymbols[]: EURUSD/GBPUSD/AUDUSD/NZDUSD/USDCHF/USDCAD x100000, USDJPY x10000, XAUUSD x1000) with case-insensitive prefix lookup (ToUpper via WString per repo pattern) and conservative x100000 fallback + warning for unknown symbols. CacheRowWriter constructor extended (codec, scale, name); both construction sites wired (M1 sweep + TF fold).
+
+**SAFETY GATE added (commit 222e081):** compression engages ONLY with compress_v2=1 in overlook.ini (default OFF). Reason: reader-side support (LoadCache/CoreIO::Get decode path + block index) is tasks #23/#24 and does not exist yet; D1 migration purges old caches, so an ungated writer would leave dirs nothing can load. nullptr codec => legacy raw f64 path byte-identical to pre-P3 behavior.
+
+**Codec correctness fixed en route (commit 222e081):** the P2 harness universal DECODE FAILED verdicts were two real framing bugs, both fixed, verified 18/18 round-trips OK:
+1. ParseHeader cursor misalignment -- fresh decode cursor re-read magic bytes as anchor; fixed via body-position-reporting overload.
+2. Interleaved-vs-blocked bitmap layout -- decoder read deltas inline per bitmap byte while encoder emits blocked (all bytes, then all deltas); coincided only for count <= 8, masking the bug in small micro-tests. Fixed via two-phase decode. Full forensic method recorded in tmp/11-p2-worklog.md postscript.
+
+**Remaining for tasks #23/#24 (reader side + migration):** LoadCache/EnsureRange/ReadRowsLocked must learn the ZOCOD blob format (block boundary index so row i maps to its blob offset), core.bin header version stamp so mixed stores stay readable, prov.bin continuity checks, and the purge-and-reexport run itself. Until then compress_v2 stays off.

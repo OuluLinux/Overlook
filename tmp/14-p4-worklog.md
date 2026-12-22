@@ -120,3 +120,71 @@ GUI charts / batch jobs / live-EA last-N against actual cache files) requires th
 fetcher + block-boundary index from P3 tasks #23/#24 -- deliberately NOT faked here. The
 -l1bench corpus proves policy behavior end-to-end through the exact seam that fetcher will
 plug into.
+
+## Task #26 — real-consumer wiring THROUGH L1 (2026-12-22 night)
+
+### Kickoff exploration (Explore agent report, all facts file:line-verified)
+
+- **One naming scheme everywhere**: dirs `<factory>-<sym_id>-<tf_id>-<hash>-<arghash>`
+  (CoreIO::GetCacheDirectory, CoreIO.cpp:145); hash/arghash may be NEGATIVE integers whose
+  '-' chars poison tokenizing past position 2 by design (HistoricalData.cpp:2199 comment).
+  Files inside: `%d-%d-%d.bin` = (buffer_i, col_j, subcore). No name→dir registry exists
+  beyond FindCacheDir(croot, sym_id, tfi) (HistoricalData.cpp:1337).
+- **EVERY historical read funnels through Buffer::EnsureRange → CacheBudget →
+  ReadRowsLocked** (charts: GraphCtrl GetBufferValue/Paint; batch: Advisors DumpTest /
+  Indicators extremum march via buf.Get(i); EA-shape trailing windows: EventAutomation
+  GetTestResult). NO consumer opens corecache files directly — one funnel, one wiring point.
+- **Block granularity**: writer CH=65536 fixed + partial tail blob; V2IdxEntry.rows == rows
+  inside that blob; entry index IS the natural block identity.
+
+### Design decision D-P4-6: file-path-bearing keys, funnel-level wiring
+
+`L1Key` extended with `file_path` (empty ⇒ pre-#26 bench semantics unchanged; equality now
+includes it). Production window identity = (value-file path, sidecar ENTRY index) — the file
+name already encodes i/j/subcore so no identity re-derivation; two dirs with equal
+(sym,tf,col,block) can never collide. Audit sugar (sym/tf/col parsed from dir/file tokens,
+best-effort, parse failure leaves -1 — identity never depends on it).
+
+Wiring point chosen: **ReadRowsLocked v2 branch** (`V2ReadRowsThroughL1` first, named-refusal
+fallback to direct `ReadV2Range` — degraded to pre-#26 behavior, NEVER wrong data). All three
+consumer shapes ride the same funnel. **Deliberate exclusion**: whole-file promotion
+(ReloadBufferLocked→ReadV2All) bypasses L1 — full materialization lands in L2 f64 residency
+already; caching every block in L1 too would double-reside the same history (documented in
+CacheV2.h at the declaration).
+
+### Implementation record
+
+- `L1WindowCache.h`: L1Key + file_path field (+5-arg ctor, equality, Describe); new
+  `HasFetcher()` installer guard (first-wins — the lazy ZOCOD installer never clobbers a
+  fetcher another component owns, e.g. the bench's in-memory corpus).
+- `CacheV2.{h,cpp}`: `ZocodBlockFetcher : L1BlockFetcher` (key{file,entry} → raw blob bytes
+  via FileIn seek+Get, byte-width discipline Vector<unsigned char>; decode stays inside
+  Acquire's registry seam), lazy idempotent `V2InstallZocodFetcher()`, and
+  `V2ReadRowsThroughL1(file, lo, hi, out)` — per-intersecting-entry Acquire + blob-relative
+  fill + sidecar-scale division (FillDequantized discipline incl. the cursor-seeding prefix
+  sum). Every refusal names itself in release.log (L1WIRE tag) and returns false.
+- `CacheBudget.cpp`: ReadRowsLocked v2 branch routes through the wired reader with fallback.
+- `-l1wire` harness (`V2WireRun`, HistoricalData.cpp beside the other runners): production-
+  NAMED corpus dir (negative arghash on purpose: `--987654321`) written by the REAL
+  CacheRowWriter; phases W/P/L/G. Audit bin\tmp\l1-wire.txt.
+
+**Harness bug found by its own checks (first run 36 checks / 2 fails):** phase-L setup span
+started exactly at tail_lo — entirely INSIDE the tail blob — so there was no unpinned victim
+and no refetch partner; the "expect 1 hit + 1 refetch" pattern check caught it instantly.
+Fix: straddle two blobs (tail_lo−1000). Second run: **checks=37 fails=0 PASS**
+(counters fully accounted: misses=13=2+1+1+4+2+1+2, hits=3=2 warm+1 post-sweep,
+evictions=3=1+2+0-all-pinned-stop).
+
+**Verification matrix (release build, run from bin\):**
+| harness | result | note |
+|---|---|---|
+| -l1wire 37 checks | PASS | cold straddle exact / warm pure-hit / partial tail / single-row deep-blob / cross-col×4 / pin survival under Enforce(0) / unpin reclaim / all-pinned sweep stops honest / legacy named refusal + fixture untouched |
+| -l1bench 20 checks | PASS | unchanged — L1Key extension is backward-compatible |
+| -v2rt 5k rows 38 checks | PASS | no regression from CacheV2/CacheBudget edits |
+
+**Boundary honesty:** the harness drives the same primitives the production funnel calls
+(V2ReadRowsThroughL1 + fallback composition == what ReadRowsLocked now executes), on real
+files in production-named dirs. Since every cache dir is still LEGACY (compress_v2=false),
+production today takes the legacy path; the wired path activates automatically per-file when
+a sidecar appears post-migration. GUI/batch/live-EA code required ZERO changes — that is the
+whole point of the funnel finding.

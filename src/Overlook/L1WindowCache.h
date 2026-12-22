@@ -48,22 +48,35 @@ namespace Overlook {
 // Swap for displacement (copy-assign deleted in this fork).
 // ============================================================================
 
-// Window identity: symbol id x timeframe/granularity x column x block index.
+// Window identity: symbol id x timeframe/granularity x column x block index,
+// PLUS the concrete cache-file path for production keys (D-P4-6, task #26):
+//   - bench/synthetic corpora key on (sym, tf, col, block) with an EMPTY
+//     file_path -- equality then reduces to exactly the pre-#26 semantics;
+//   - real consumers key on the actual value file + blob-entry index, which
+//     is the honest window identity: the file name already encodes core
+//     buffer i, column j and subcore id (%d-%d-%d.bin inside the
+//     factory-sym-tf-hash-arghash dir), so no identity re-derivation is
+//     needed and two files with equal (sym,tf,col,block) can NOT collide.
 // Value-equality only -- ordering never matters (LRU uses the seq stamps).
 struct L1Key : Moveable<L1Key> {
 	int sym, tf, col, block;
+	String file_path;        // empty => synthetic-corpora key (bench path)
 
 	L1Key() : sym(-1), tf(0), col(0), block(0) {}
 	L1Key(int s, int t, int c, int b) : sym(s), tf(t), col(c), block(b) {}
+	L1Key(int s, int t, int c, int b, const String& fp)
+		: sym(s), tf(t), col(c), block(b), file_path(fp) {}
 
 	bool operator==(const L1Key& o) const {
-		return sym == o.sym && tf == o.tf && col == o.col && block == o.block;
+		return sym == o.sym && tf == o.tf && col == o.col && block == o.block &&
+		       file_path == o.file_path;
 	}
 	bool operator!=(const L1Key& o) const { return !(*this == o); }
 
 	String Describe() const {
 		return "sym=" + IntStr(sym) + " tf=" + IntStr(tf) +
-		       " col=" + IntStr(col) + " blk=" + IntStr(block);
+		       " col=" + IntStr(col) + " blk=" + IntStr(block) +
+		       (file_path.IsEmpty() ? "" : " file=" + file_path);
 	}
 };
 
@@ -128,6 +141,15 @@ public:
 	static L1WindowCache& Get();
 
 	void SetFetcher(L1BlockFetcher* f) { fetcher = f; }
+
+	// Installer guard (task #26): lets the lazy ZOCOD installer stay
+	// first-wins instead of clobbering a fetcher another component owns.
+	bool HasFetcher() {
+		lock.Enter();
+		bool v = fetcher != NULL;
+		lock.Leave();
+		return v;
+	}
 
 	// Hit-or-fetch: returns true with `out_rows` filled on success. A miss
 	// runs the registered fetcher + registry decode under the lock (v1

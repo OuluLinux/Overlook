@@ -216,7 +216,12 @@ static Vector<double> ReadRowsLocked(const Buffer& buf, int lo, int hi, bool& mi
 	// ReadV2Range touches only the blobs spanning [lo..hi] and dequantizes by
 	// the scale recorded IN the sidecar (never re-derived -- D-P3-23-2).
 	if (HasV2Index(buf.cache_file)) {
+		// P4 task #26: serve cold page-ins THROUGH L1 (one tiering brain shared
+		// by charts/batch/live-EA shapes). Any refusal falls back to the direct
+		// decode -- degraded to pre-#26 behavior, never to wrong data.
 		Vector<double> out;
+		if (V2ReadRowsThroughL1(buf.cache_file, lo, hi, out))
+			return out;
 		if (!ReadV2Range(buf.cache_file, lo, hi, out)) {
 			miss = true;
 			return Vector<double>();

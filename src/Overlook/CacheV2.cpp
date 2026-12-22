@@ -1,6 +1,7 @@
 #include "Overlook.h"      // required first: establishes Upp namespaces BEFORE
                            // CodecSPI.h pulls Draw/iml_header.h (repo-wide convention)
 #include "CacheV2.h"
+#include "L1WindowCache.h"   // P4 task #26: ZOCOD fetcher + wired window reader
 
 namespace Overlook {
 
@@ -273,6 +274,186 @@ bool ReadV2All(const String& value_file, Vector<double>& out) {
 			out[w++] = (double)q[i] / (double)scale;
 	}
 	return w == (int)total;
+}
+
+// ---------------------------------------------------------------------------
+// P4 task #26: real-consumer wiring -- L1 served THROUGH the disk-backed seam.
+//
+//   L0 (blob files + ZOIDX sidecars, this file's IO layer)
+//     -> ZocodBlockFetcher (key{file,entry} -> compressed blob bytes)
+//       -> L1WindowCache::Acquire (registry decode, hit/miss/pin policy)
+//         -> V2ReadRowsThroughL1 (window assembly + sidecar-scale dequantize)
+//           -> CacheBudget::ReadRowsLocked v2 branch (ALL consumer shapes:
+//              chart GetBufferValue spans, batch buf.Get(i) marches, EA last-N)
+//
+// Refusal discipline (D12): every failure path names itself in release.log and
+// returns false so the caller falls back to direct ReadV2Range -- degraded to
+// pre-#26 behavior, never to wrong data. Whole-file promotion (ReadV2All) is
+// deliberately NOT routed here: full materialization lands in L2 f64 residency
+// already; caching every block in L1 too would double-reside the same history.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Last path component (fork has no global ExtractFileName; same idiom as
+// HistoricalData.cpp PathBase).
+String ZPathBase(const String& p) {
+	int i = -1;
+	for (int k = 0; k < p.GetCount(); k++)
+		if (p[k] == '\\' || p[k] == '/')
+			i = k;
+	return i < 0 ? p : p.Mid(i + 1);
+}
+
+// Best-effort audit identity parse from a production cache-file path:
+//   <...>\<factory>-<sym_id>-<tf_id>-<hash>-<arghash>\<i>-<j>-<sub>.bin
+// Only tokens 1..2 of each are parsed (always non-negative); hash/arghash may
+// be negative integers whose '-' chars poison later token positions by design
+// (HistoricalData.cpp GetCacheDirectory comment), which is exactly why we stop
+// at tf_id. Parse failures leave fields -1 -- the FILE PATH remains the true
+// window identity in the key either way (D-P4-6), these are audit sugar.
+void ParseCacheFileIdentity(const String& file, int& sym_id, int& tf_id, int& col) {
+	sym_id = tf_id = col = -1;
+	String base = ZPathBase(file);                    // "0-3-0.bin"
+	int dot = -1;                                     // no String::RFind in this fork
+	for (int k = base.GetCount() - 1; k >= 0; k--)
+		if (base[k] == '.') { dot = k; break; }
+	if (dot > 0)
+		base = base.Left(dot);
+	Vector<String> ft = Split(base, '-');
+	if (ft.GetCount() == 3)
+		col = ScanInt(ft[1]);
+	int slash = -1;
+	for (int k = 0; k < file.GetCount(); k++)
+		if (file[k] == '\\' || file[k] == '/')
+			slash = k;
+	if (slash < 0)
+		return;
+	String dir_base = ZPathBase(file.Left(slash));    // "0-7-0-hash-arg"
+	Vector<String> dt = Split(dir_base, '-');
+	if (dt.GetCount() >= 3) {
+		sym_id = ScanInt(dt[1]);
+		tf_id  = ScanInt(dt[2]);
+	}
+}
+
+// Disk-backed fetcher: one L1Key{file_path, entry-index} -> that blob's raw
+// compressed bytes. Decode stays inside Acquire's registry seam (InspectHeader
+// discovers the scheme FROM the blob -- §5 mixed-store rule), so this class
+// touches no codec specifics. Static-lifetime instance installed once.
+class ZocodBlockFetcher : public L1BlockFetcher {
+public:
+	virtual bool Fetch(const L1Key& key, CodecBlob& out_blob) {
+		if (key.file_path.IsEmpty()) {
+			ReleaseLog("L1WIRE refuse fetch: key without file_path " + key.Describe());
+			return false;
+		}
+		int64 scale = 0;                          // unused here; structure check only
+		Vector<V2IdxEntry> entries;
+		if (!LoadV2Index(V2IndexPathOf(key.file_path), scale, entries)) {
+			ReleaseLog("L1WIRE refuse fetch: sidecar unreadable " + key.file_path);
+			return false;
+		}
+		if (key.block < 0 || key.block >= entries.GetCount()) {
+			ReleaseLog("L1WIRE refuse fetch: entry " + IntStr(key.block) + " out of range (" +
+			           IntStr(entries.GetCount()) + ") " + key.file_path);
+			return false;
+		}
+		const V2IdxEntry& e = entries[key.block];
+		FileIn in(key.file_path);
+		if (!in.IsOpen()) {
+			ReleaseLog("L1WIRE refuse fetch: value file unreadable " + key.file_path);
+			return false;
+		}
+		in.Seek(e.offset);
+		Vector<unsigned char> raw;                // byte-width discipline: 1 elem == 1 byte
+		raw.SetCount((int)e.len);
+		int got = in.Get(raw.Begin(), (int)e.len);
+		if (got != (int)e.len) {
+			ReleaseLog("L1WIRE refuse fetch: short blob read " + key.Describe());
+			return false;
+		}
+		out_blob.Reserve((int)e.len);
+		out_blob.Append(raw.Begin(), (int)e.len);
+		return true;
+	}
+};
+
+ZocodBlockFetcher g_zocod_fetcher;                // static lifetime, never deleted
+
+} // anonymous namespace
+
+void V2InstallZocodFetcher() {
+	L1WindowCache& l1 = L1WindowCache::Get();
+	if (l1.HasFetcher())
+		return;                                   // first-wins: never clobber an owner
+	l1.SetFetcher(&g_zocod_fetcher);
+	ReleaseLog("L1WIRE install zocod fetcher");
+}
+
+bool V2ReadRowsThroughL1(const String& value_file, int lo, int hi, Vector<double>& out) {
+	if (!HasV2Index(value_file)) {
+		ReleaseLog("L1WIRE refuse: legacy store (no sidecar) " + value_file);
+		return false;                             // caller falls back to fixed-width path
+	}
+	V2InstallZocodFetcher();
+
+	int64 scale = 0;
+	Vector<V2IdxEntry> entries;
+	if (!LoadV2Index(V2IndexPathOf(value_file), scale, entries)) {
+		ReleaseLog("L1WIRE refuse: sidecar unreadable " + value_file);
+		return false;
+	}
+	long long total = V2IndexTotalRows(entries);
+	if (total <= 0 || lo < 0 || hi < lo || (long long)hi >= total)
+		return false;                             // contract violation: direct path owns diagnostics
+
+	out.SetCount(hi - lo + 1);
+	int ei = FindV2Entry(entries, lo);
+	if (ei < 0)
+		return false;
+
+	// Audit identity is best-effort sugar only -- the window identity carried
+	// in every key is (file_path, entry index). See ParseCacheFileIdentity.
+	int sym_id = -1, tf_id = -1, col = -1;
+	ParseCacheFileIdentity(value_file, sym_id, tf_id, col);
+
+	// Same cursor-seeding discipline as ReadV2Range (#23 build-3 bug class):
+	// prefix-sum absolute row start BEFORE the intersecting entry, never 0.
+	long long cursor_ll = 0;
+	for (int k = 0; k < ei; k++)
+		cursor_ll += entries[k].rows;
+	int cursor = (int)cursor_ll;
+	while (ei < entries.GetCount() && cursor <= hi) {
+		const V2IdxEntry& e = entries[ei];
+		int blk_lo = cursor;
+		int blk_hi = cursor + e.rows - 1;
+		int blk_index = ei;                       // L1 block := sidecar entry index
+		cursor = blk_hi + 1;
+		ei++;
+		if (blk_hi < lo)
+			continue;                              // blob entirely before the request
+
+		L1Key key(sym_id, tf_id, col, blk_index, value_file);
+		Vector<int64> q;
+		if (!L1WindowCache::Get().Acquire(key, q)) {
+			ReleaseLog("L1WIRE refuse: L1 Acquire failed " + key.Describe());
+			return false;                         // named refusal; caller uses direct decode
+		}
+		if (q.GetCount() != e.rows) {
+			ReleaseLog("L1WIRE refuse: decoded rows " + IntStr(q.GetCount()) +
+			           " != indexed " + IntStr(e.rows) + " " + key.Describe());
+			return false;
+		}
+		// Blob-relative indexing (FillDequantized discipline): q[] starts at the
+		// BLOB HEAD, source index is always r - blk_lo. Division by the sidecar
+		// scale (not reciprocal multiply) keeps tick-integral round-trips exact.
+		int a = blk_lo > lo ? blk_lo : lo;
+		int b = blk_hi < hi ? blk_hi : hi;
+		for (int r = a; r <= b; r++)
+			out[r - lo] = (double)q[r - blk_lo] / (double)scale;
+	}
+	return true;
 }
 
 } // namespace Overlook

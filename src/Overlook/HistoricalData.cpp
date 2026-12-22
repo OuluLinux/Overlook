@@ -1,6 +1,7 @@
 ﻿#include "Overlook.h"
 #include "CodecSPI.h"     // P3 Task #22: Codec SPI for compressed value column storage
 #include "CacheV2.h"      // P3 Task #23: block-boundary index sidecars + reader path
+#include "L1WindowCache.h"// P4 Task #26: L1 tier the wired page-in path serves through
 
 // ============================================================================
 // Storage-v2 P3 Task #22: Hardcoded symbol→point-scale table per Seppo directive 
@@ -1543,6 +1544,224 @@ void V2AuditRun(const Vector<String>& tokens) {   // NOT static -- main.obj link
 	             " prov_bad=" + IntStr(prov_bad) + " -> " + verdict;
 	Cout() << sum << "\n";
 	ReleaseLog(sum);
+}
+
+// ---------------------------------------------------------------------------
+// Storage-v2 P4 task #26: -l1wire headless verification harness (declared in
+// CacheV2.h). Drives the REAL writer + the REAL wired reader seam
+// (V2ReadRowsThroughL1 -- exactly what CacheBudget::ReadRowsLocked now calls
+// for every v2 cold page-in) against real files in a PRODUCTION-NAMED cache
+// dir (<factory>-<sym>-<tf>-<hash>-<arghash>\<i>-<j>-<sub>.bin) so identity
+// parsing, cursor seeding, pin policy and refusals are exercised as shipped.
+//
+// Phases:
+//   W  write a compressed corpus (same tick-grid ground truth domain as -v2rt:
+//      integer-tick/1e5 prices => the bit-exact precision contract holds)
+//   P  page-in shapes: cold blob-STRADDLING span (exactness vs ground truth),
+//      warm re-read (hits up / fetches flat), partial tail-blob window,
+//      single-row deep-blob window
+//   L  live-EA last-N pinning: tail-window entry pinned, forced Enforce(0)
+//      sweep drops only unpinned victims, pinned re-reads are pure hits,
+//      unpin restores evictability, all-pinned sweep STOPS over budget honest
+//   G  legacy guard: sidecar-less dir refuses the wired path by name; the raw
+//      fixed-width file itself is untouched and still reads back exact
+// Audit -> bin\tmp\l1-wire.txt. Optional token[0] = row count override
+// (default 200000 = 3 full 65536-row blobs + partial tail, like -v2rt).
+// Fork constraints honored: no lambdas (explicit helpers only), IntStr numerics.
+// ---------------------------------------------------------------------------
+
+// Mirror of the writer's chunk constant (HistoricalData.cpp CacheRowWriter CH)
+// -- the writer's copy is inside its own declaration scope; this is the test's
+// independent knowledge of the format boundary, deliberately NOT shared code so
+// a future block-size change fails these checks instead of silently agreeing.
+static const int LW_BLK = 1 << 16;
+
+static bool WireExact(Vector<double>& got, int lo, int hi, const Vector<double>& src) {
+	if (got.GetCount() != hi - lo + 1)
+		return false;
+	for (int r = lo; r <= hi; r++)
+		if (got[r - lo] != src[r])
+			return false;
+	return true;
+}
+
+void V2WireRun(const Vector<String>& tokens) {
+	int rows = 200000;
+	if (!tokens.IsEmpty()) {
+		int n = ScanInt(tokens[0]);
+		if (n > 0)
+			rows = n;
+	}
+	if (rows < 3 * LW_BLK / 100) {        // want at least a straddle + a tail
+		Cout() << "L1WIRE FAIL: row count " << IntStr(rows) << " too small for multi-blob shapes\n";
+		return;
+	}
+
+	Cout() << "L1WIRE: starting real-consumer wiring verification (rows=" << IntStr(rows) << ")\n";
+	FileOut audit(GetOverlookFile("l1-wire.txt"));
+	int checks = 0, fails = 0;
+#define LW_CHECK(cond, msg) { checks++; if (!(cond)) { fails++; audit << "FAIL " << IntStr(checks) << ": " << (msg) << "\n"; Cout() << "L1WIRE FAIL: " << (msg) << "\n"; } }
+
+	// ---- ground truth (writer column order: open low high vol time new) ----
+	Vector<double> src[6];
+	for (int j = 0; j < 6; j++)
+		src[j].SetCount(rows);
+	long long tick = 4472911;
+	for (int k = 0; k < rows; k++) {
+		tick += (long long)((k * 2246822519u) % 13u) - 6;
+		src[0][k] = (double)tick / 100000.0;
+		src[1][k] = (double)(tick - 4) / 100000.0;
+		src[2][k] = (double)(tick + 7) / 100000.0;
+		src[3][k] = (double)((k * 41) % 97);
+		src[4][k] = 1700000000.0 + (double)k * 60.0;
+		src[5][k] = (k % 5 == 0) ? 1.0 : 0.0;
+	}
+
+	// ---- Phase W: production-named compressed corpus -------------------------
+	String root = GetOverlookFile("l1wire");
+	RealizeDirectory(root);
+	// Production template "<factory>-<sym_id>-<tf_id>-<hash>-<arghash>" with a
+	// NEGATIVE arghash on purpose: its '-' chars must NOT confuse identity
+	// parsing (tokens past tf_id are never parsed -- see ParseCacheFileIdentity).
+	String dir = AppendFileName(root, "0-7-0-123456789--987654321");
+	RealizeDirectory(dir);
+	{
+		CacheRowWriter w(dir, CreateBitmapVarintCodec(), 100000, "L1WIRE");
+		LW_CHECK(w.ok, "writer reports not-ok");
+		for (int k = 0; k < rows; k++)
+			w.Add(src[0][k], src[1][k], src[2][k], src[3][k], src[4][k], src[5][k]);
+		w.Flush();
+	}   // destructor persists the five sidecar indexes
+	String fp = AppendFileName(dir, Format("%d-%d-%d.bin", 0, 0, 0));  // col 0 (open)
+	LW_CHECK(HasV2Index(fp), "corpus column missing sidecar");
+
+	// Sidecar structure knowledge for phase-L key reconstruction.
+	int64 l1scale = 0;
+	Vector<V2IdxEntry> ents;
+	LW_CHECK(LoadV2Index(V2IndexPathOf(fp), l1scale, ents) && ents.GetCount() >= 3,
+	         "sidecar load/entry-count sanity");
+	int n_ents = ents.GetCount();
+	int tail_blk = n_ents - 1;
+	long long tail_lo = 0;
+	for (int k = 0; k < tail_blk; k++)
+		tail_lo += ents[k].rows;                    // absolute first row of tail blob
+
+	// Fresh L1 state + the ZOCOD fetcher installed lazily by the wired reader.
+	L1WindowCache& l1 = L1WindowCache::Get();
+	l1.Clear();
+
+	// ---- Phase P: page-in shapes ---------------------------------------------
+	Vector<double> win;
+	// P1: cold span STRADDLING the first blob boundary (two entries involved).
+	int p1_lo = LW_BLK - 100, p1_hi = LW_BLK + 100;
+	int64 f0 = l1.Fetches(), h0 = l1.Hits();
+	LW_CHECK(V2ReadRowsThroughL1(fp, p1_lo, p1_hi, win), "P1 cold straddle refused");
+	LW_CHECK(WireExact(win, p1_lo, p1_hi, src[0]), "P1 cold straddle values mismatch");
+	LW_CHECK(l1.Fetches() > f0 && l1.Hits() >= h0, "P1 did not fetch fresh entries");
+	audit << "P1 cold straddle [" << IntStr(p1_lo) << ".." << IntStr(p1_hi)
+	      << "] fetches+=" << IntStr64(l1.Fetches() - f0) << "\n";
+
+	// P2: warm re-read -- same span, zero additional fetches, hits grow.
+	f0 = l1.Fetches(); h0 = l1.Hits();
+	LW_CHECK(V2ReadRowsThroughL1(fp, p1_lo, p1_hi, win), "P2 warm straddle refused");
+	LW_CHECK(WireExact(win, p1_lo, p1_hi, src[0]), "P2 warm straddle values mismatch");
+	LW_CHECK(l1.Fetches() == f0 && l1.Hits() > h0, "P2 warm re-read not served purely from L1");
+
+	// P3: partial TAIL blob window (last entry, fewer rows than a full blob).
+	int p3_lo = (int)tail_lo + 16, p3_hi = rows - 1;
+	LW_CHECK(p3_lo < p3_hi, "P3 tail window degenerate");
+	f0 = l1.Fetches();
+	LW_CHECK(V2ReadRowsThroughL1(fp, p3_lo, p3_hi, win), "P3 tail window refused");
+	LW_CHECK(WireExact(win, p3_lo, p3_hi, src[0]), "P3 tail window values mismatch");
+	LW_CHECK(l1.Fetches() >= f0, "P3 fetch accounting broken");
+
+	// P4: single row deep inside the SECOND blob (mid-file, mid-entry).
+	int p4 = 2 * LW_BLK + 5;
+	if (p4 >= (int)tail_lo)
+		p4 = (int)tail_lo - 7;                     // small corpora: stay off the tail
+	LW_CHECK(V2ReadRowsThroughL1(fp, p4, p4, win), "P4 single-row refused");
+	LW_CHECK(WireExact(win, p4, p4, src[0]), "P4 single-row values mismatch");
+
+	// Every other compressed column through one warm-span shape (cross-column
+	// wiring sanity -- keys carry the column via the file path).
+	static const int other_cols[4] = { 1, 2, 3, 5 };
+	for (int ci = 0; ci < 4; ci++) {
+		String cpf = AppendFileName(dir, Format("%d-%d-%d.bin", 0, other_cols[ci], 0));
+		int c_lo = LW_BLK / 2, c_hi = LW_BLK / 2 + 64;
+		LW_CHECK(V2ReadRowsThroughL1(cpf, c_lo, c_hi, win),
+		         "cross-col " + IntStr(other_cols[ci]) + " refused");
+		LW_CHECK(WireExact(win, c_lo, c_hi, src[other_cols[ci]]),
+		         "cross-col " + IntStr(other_cols[ci]) + " values mismatch");
+	}
+
+	// ---- Phase L: live-EA last-N pinning --------------------------------------
+	l1.Clear();
+	L1Key pin_key(7, 0, 0, tail_blk, fp);          // matches ParseCacheFileIdentity output
+	L1Key free_key(7, 0, 0, tail_blk - 1, fp);     // same span's earlier entry
+	// The span MUST straddle two blobs (1000 rows into the penultimate one) or
+	// there is no unpinned victim / refetch partner to observe.
+	int l_lo = (int)tail_lo - 1000;
+	LW_CHECK(V2ReadRowsThroughL1(fp, l_lo, rows - 1, win), "L setup tail-span refused");
+	LW_CHECK(l1.Find(pin_key) && l1.Find(free_key), "L setup did not populate both blobs");
+	l1.Pin(pin_key);                               // EA claims its last-N chunks
+	l1.Enforce(0LL);                               // hostile sweep: budget zero
+	LW_CHECK(l1.Find(pin_key), "L pinned entry evicted by Enforce(0)");
+	LW_CHECK(!l1.Find(free_key), "L unpinned entry survived Enforce(0)");
+	// Pinned re-read is a pure hit; the freed neighbour refetches.
+	f0 = l1.Fetches(); h0 = l1.Hits();
+	LW_CHECK(V2ReadRowsThroughL1(fp, l_lo, rows - 1, win), "L post-sweep tail refused");
+	LW_CHECK(WireExact(win, l_lo, rows - 1, src[0]), "L post-sweep tail values mismatch");
+	LW_CHECK(l1.Hits() > h0 && l1.Fetches() == f0 + 1,
+	         "L post-sweep re-read pattern wrong (expect 1 hit + 1 refetch)");
+	l1.Unpin(pin_key);
+	l1.Enforce(0LL);
+	LW_CHECK(!l1.Find(pin_key), "L unpinned entry not reclaimable");
+	// All-pinned honesty: a fully pinned registry makes the sweep STOP, leaving
+	// the over-budget state visible rather than violating the pin contract.
+	LW_CHECK(V2ReadRowsThroughL1(fp, l_lo, rows - 1, win), "L re-setup refused");
+	l1.Pin(pin_key);
+	l1.Pin(free_key);
+	l1.Enforce(0LL);
+	LW_CHECK(l1.ResidentBytes() > 0 && l1.Find(pin_key) && l1.Find(free_key),
+	         "L all-pinned sweep violated pin contract");
+	l1.Unpin(pin_key);
+	l1.Unpin(free_key);
+
+	// ---- Phase G: legacy guard -------------------------------------------------
+	String ldir = AppendFileName(root, "0-8-0-1-2");   // legacy template dir
+	RealizeDirectory(ldir);
+	String lfp = AppendFileName(ldir, Format("%d-%d-%d.bin", 0, 0, 0));
+	{
+		FileOut lo(lfp);
+		for (int k = 0; k < 64; k++) {
+			double v = src[0][k];
+			lo.Put(&v, sizeof(double));
+		}
+		lo.Close();
+	}
+	LW_CHECK(!HasV2Index(lfp), "legacy fixture unexpectedly carries sidecar");
+	Vector<double> gout;
+	LW_CHECK(!V2ReadRowsThroughL1(lfp, 0, 10, gout), "G wired path accepted a legacy store");
+	// The raw file itself stays untouched and exact (named refusal, no damage).
+	FileIn lin(lfp);
+	LW_CHECK(lin.IsOpen(), "G legacy fixture unreadable");
+	if (lin.IsOpen()) {
+		lin.Seek(0);
+		double v0 = 0.0, v10 = 0.0;
+		lin.Get(&v0, sizeof(double));
+		lin.Seek(10 * sizeof(double));
+		lin.Get(&v10, sizeof(double));
+		LW_CHECK(v0 == src[0][0] && v10 == src[0][10], "G legacy data corrupted by wiring");
+	}
+
+	String verdict = fails == 0 ? "PASS" : "FAIL";
+	audit << "L1WIRE final: checks=" << IntStr(checks) << " fails=" << IntStr(fails)
+	      << " " << l1.DescribeStats() << " -> " << verdict << "\n";
+	audit.Close();
+	String sum = "L1WIRE checks=" + IntStr(checks) + " fails=" + IntStr(fails) + " -> " + verdict;
+	Cout() << sum << "\n";
+	ReleaseLog(sum);
+#undef LW_CHECK
 }
 
 // Apply one completed aggregation bucket against the ascending grid: every

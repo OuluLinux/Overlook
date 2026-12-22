@@ -79,6 +79,37 @@ void V2RoundTripRun(const Vector<String>& tokens);
 // writes tmp/v2audit.txt. Read-only; optional token[0] = alternative cache root.
 void V2AuditRun(const Vector<String>& tokens);
 
+// ---------------------------------------------------------------------------
+// P4 task #26: real-consumer wiring of L1 through the disk-backed fetch seam.
+//
+// ZocodBlockFetcher (installed once via L1WindowCache::SetFetcher by the
+// lazy installer below) turns an L1Key{file_path, block} into the COMPRESSED
+// blob bytes; decode stays inside L1WindowCache::Acquire's registry seam --
+// same "one tiering brain" contract as the bench fetcher.
+//
+// V2ReadRowsThroughL1 serves absolute rows [lo..hi] of a sidecar'd value file
+// window-by-window THROUGH L1: each intersecting blob-entry is Acquire()d
+// (hit or miss+fetch), quantized windows concatenate, and dequantization uses
+// the scale stored IN the sidecar (same discipline as ReadV2Range). Returns
+// false -- with a named ReleaseLog refusal -- on ANY structural failure
+// (no sidecar, unreadable index, Acquire failure); callers fall back to the
+// direct ReadV2Range path rather than serving degraded data. Whole-file
+// materialization (ReloadBufferLocked -> ReadV2All) deliberately BYPASSES L1:
+// full promotion already lands in L2 f64 residency, caching every block in
+// L1 too would double-reside the same history.
+bool V2ReadRowsThroughL1(const String& value_file, int lo, int hi, Vector<double>& out);
+
+// Idempotent: installs the ZOCOD fetcher into the global L1 instance if none
+// is set yet. Called lazily by V2ReadRowsThroughL1; safe headless.
+void V2InstallZocodFetcher();
+
+// -l1wire headless verification harness (implemented beside CacheRowWriter in
+// HistoricalData.cpp so it drives the REAL writer + REAL wired reader path):
+// production-named compressed corpus -> chart-span page-in shapes (cold exact
+// + warm hits + blob-straddling windows), live-EA last-N pinning under forced
+// sweeps, legacy named-refusal guard. Optional token[0] = row count override.
+void V2WireRun(const Vector<String>& tokens);
+
 } // namespace Overlook
 
 #endif // _Overlook_CacheV2_h_

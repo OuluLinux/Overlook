@@ -876,6 +876,8 @@ GUI_APP_MAIN {
 	Vector<String> v2rt_tokens;    // optional [rows] token after -v2rt
 	bool v2auditmode = false;      // -v2audit corecache census probe (P3 #24)
 	Vector<String> v2audit_tokens; // optional [root-dir] token after -v2audit
+	bool l1wiremode = false;       // -l1wire real-consumer L1 wiring harness (P4 #26)
+	Vector<String> l1wire_tokens;  // optional [rows] token after -l1wire
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -922,6 +924,12 @@ GUI_APP_MAIN {
 			v2auditmode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				v2audit_tokens.Add(args[j]);
+		}
+		// -l1wire optional [rows] token, same collection pattern
+		if (args[i] == "-l1wire") {
+			l1wiremode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				l1wire_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -1005,6 +1013,12 @@ GUI_APP_MAIN {
 	// pass ahead of the D1 purge/migration decision. Same head-right-away slot.
 	if (v2auditmode) {
 		V2AuditRun(v2audit_tokens);
+		return;
+	}
+
+	// Storage-v2 P4 task #26: real-consumer L1 wiring verification harness.
+	if (l1wiremode) {
+		V2WireRun(l1wire_tokens);
 		return;
 	}
 

@@ -1,0 +1,66 @@
+#ifndef _Overlook_VenueRegistry_h_
+#define _Overlook_VenueRegistry_h_
+
+#include "Common.h"
+
+namespace Overlook {
+
+// One discovered MetaTrader terminal data root (%APPDATA%\MetaQuotes\Terminal\<id>).
+// Freshness/completeness metrics come from the terminal's own history\<provider>\
+// *.hst files ONLY -- headers and tail records are streamed, whole-file contents
+// are never materialized (chunked-decode discipline, doc §5/lab A2-A4).
+//
+// Moveable<> base follows the repo-wide convention (see TfPeriod/HstBar): it is
+// the TAG this fork's container machinery trusts for memcpy-style relocation
+// (Core/Topt.h is_trivially_relocatable -> is_base_of branch). Consequence to
+// remember: any member that is a Vector<X> (user-defined move ctor deletes its
+// copy ctor) makes THIS struct copy-deleted too -- so fill instances via the
+// repo idiom `T& r = vec.Add(); /* fill fields */` and never add-by-lvalue-copy
+// (HistoricalData.cpp Tick staging does the same).
+struct VenueInfo : Moveable<VenueInfo> {
+	String hash;           // terminal data-root directory name (32-hex MT id)
+	String provider;       // richest history\<provider> folder ('' when none found)
+	Vector<String> all_providers;
+	String install_path;   // origin.txt first line (install dir), trimmed
+
+	int    m1_files = 0;        // *.hst files whose header tf_min == 1
+	int    other_tf_files = 0;  // *.hst files at higher timeframes
+	int    unreadable = 0;      // *.hst files whose header could not be read
+	int64  est_m1_bars = 0;     // estimated M1 bar count over m1_files (see .cpp)
+	int64  newest_bar_epoch = 0;// exact newest M1 tail-record time (0 = not probed/failed)
+	int64  newest_mtime = 0;    // newest .hst last-write time among ALL tf files (epoch s)
+
+	bool   rpc_live = false;    // TCP connect 127.0.0.1:42000 succeeded
+	bool   fs_live = false;     // TCP connect 127.0.0.1:42100 (RPC+100) succeeded
+};
+
+// Storage-v2 P1 (mgr tasks 17/18): headless discovery of broker venues.
+// Scanning is pure file IO and runs BEFORE System init, like -hstinfo;
+// the registry half persists confirmed venues + the explicitly chosen
+// default broker into overlook.ini (same flat key=value style as the
+// ResolveHstDir/start_time keys). There is NO implicit routing anywhere:
+// SetDefault refuses with a named reason when the venue is unknown or
+// unconfirmed -- silent cross-broker fallback is out of scope by decision
+// D12 (doc §10).
+class VenueRegistry {
+public:
+	// Task 17: enumerate terminal roots, rank by completeness (estimated M1
+	// bars desc, freshness tiebreak), print the table to stdout and write the
+	// audit stream to report_path ("" = console only). do_liveness gates the
+	// two TCP probes so offline/headless contexts can skip them.
+	static void ScanAndReport(const String& report_path, bool do_liveness = true);
+
+private:
+	struct RootScan : Moveable<RootScan> {   // same relocation-tag convention as TfPeriod above
+		VenueInfo info;
+	};
+	static Vector<RootScan> ProbeRoots(bool do_liveness);
+	static void ScanRoot(const String& root_name, const String& root_dir, RootScan& out, bool do_liveness);
+	static void ScanProviderHistory(const String& hist_dir, VenueInfo& v);
+	static bool ProbePort(int port);            // short-timeout localhost TCP connect
+	static int64 FileTimeToEpoch(const FileTime& ft);
+};
+
+}
+
+#endif

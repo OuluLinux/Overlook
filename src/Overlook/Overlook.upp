@@ -57,6 +57,8 @@ file
 	HistoricalData.cpp,
 	Provenance.h,
 	Provenance.cpp,
+	VenueRegistry.h,
+	VenueRegistry.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

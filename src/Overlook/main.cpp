@@ -1,4 +1,5 @@
 #include "Overlook.h"
+#include "VenueRegistry.h"
 
 using namespace Overlook;
 
@@ -270,6 +271,18 @@ static void HstInfoRun(const String& dir_arg) {
 	HstFile::Inventory(dir, GetOverlookFile("hst-inventory.txt"));
 }
 
+// -venues [<subcommand> ...]: headless broker-venue discovery (storage-v2 P1,
+// mgr task 17). Pure file IO like -hstinfo -- runs before any System exists,
+// so nothing below needs Deinit/ShutdownThreads teardown. Audit stream lands
+// in tmp\venue-scan.txt beside import-report.txt / merge-report.txt precedents.
+static void VenueRegistryRun(const Vector<String>& tokens) {
+	if (tokens.IsEmpty()) {
+		VenueRegistry::ScanAndReport(GetOverlookFile("venue-scan.txt"), true);
+		return;
+	}
+	Cout() << "VENUESCAN: unsupported subcommand '" << tokens[0] << "' (registry ops arrive with mgr task 18)\n";
+}
+
 GUI_APP_MAIN {
 	//GenerateNets();
 	WriteKeepalive();
@@ -300,6 +313,8 @@ GUI_APP_MAIN {
 	String diag_spec;  // -diag "SYM,TF,OUTPUT_FILE" headless chart render diagnostic
 	String hst_dir;    // -hstinfo [<dir>] scan MT4 terminal .hst history files
 	bool hstinfo = false;
+	bool venuesmode = false;       // -venues headless venue scan (storage-v2 P1)
+	Vector<String> venues_tokens;  // subcommand tokens collected after -venues
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -316,6 +331,13 @@ GUI_APP_MAIN {
 			hstinfo = true;
 		if (args[i] == "-merge")
 			mergemode = true;
+		// -venues subcommand tokens ride along until the next '-' flag or end
+		// of command line (same optional-value pattern as -merge above).
+		if (args[i] == "-venues") {
+			venuesmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				venues_tokens.Add(args[j]);
+		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
 		const String& s = args[i-1];
@@ -362,6 +384,13 @@ GUI_APP_MAIN {
 			TestExtremumCache();
 			return;
 		}
+	}
+
+	// Storage-v2 P1: venue discovery is pure file IO -- same head-right-away
+	// position as -hstinfo, never reaches a System, nothing to tear down.
+	if (venuesmode) {
+		VenueRegistryRun(venues_tokens);
+		return;
 	}
 
 	// Phase P1: .hst inventory needs no System/MT4 -- run it head-right-away.

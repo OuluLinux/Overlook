@@ -61,6 +61,8 @@ file
 	VenueRegistry.cpp,
 	CodecSPI.h,
 	CodecSPI.cpp,
+	L1WindowCache.h,
+	L1WindowCache.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

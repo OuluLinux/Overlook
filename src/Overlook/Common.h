@@ -50,6 +50,12 @@ extern Upp::IniInt mem_budget_mb;
 // files nothing can load. See tmp/12-p3-worklog.md.
 extern Upp::IniBool compress_v2;
 
+// Storage-v2 P4: budget cap (MB) on the L1 converted-window cache (decoded
+// quantized windows keyed sym/tf/col/block; see L1WindowCache.h). Swept from
+// CacheBudget::Enforce() alongside the core-chain ceiling; <= 0 disables L1
+// enforcement only (L2 residency budget is mem_budget_mb -- independent knobs).
+extern Upp::IniInt l1_cache_mb;
+
 extern Upp::IniBool email_enable;
 extern Upp::IniString email_user;
 extern Upp::IniString email_pass;

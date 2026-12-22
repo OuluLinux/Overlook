@@ -1,5 +1,6 @@
 #include "Overlook.h"
 #include <time.h>
+#include "L1WindowCache.h"   // storage-v2 P4: Enforce() forwards the L1 tier sweep
 
 // Wall-clock seconds for eviction cooldown stamps. This U++ fork has no
 // Time::Now(); plain C time() is portable and resolution-insensitive here
@@ -601,6 +602,13 @@ void CacheBudget::Enforce() {
 	}
 
 	lock.Leave();
+
+	// Storage-v2 P4 (§6): the L1 converted-window tier has its OWN budget knob
+	// and its own sweep, but rides this same enforcement point -- one tiering
+	// brain, no parallel policy paths. Runs AFTER the core-chain lock is released:
+	// the two tiers share no objects, so nesting would only risk lock inversions.
+	if (Config::l1_cache_mb > 0)
+		L1WindowCache::Get().Enforce((int64)Config::l1_cache_mb * 1024 * 1024);
 }
 
 }

@@ -1,6 +1,7 @@
 #include "Overlook.h"      // required FIRST: establishes Upp/UPP namespaces before other headers pull Draw/iml_header.h
 #include "VenueRegistry.h"
 #include "CodecSPI.h"
+#include "L1WindowCache.h"   // storage-v2 P4: -l1bench headless verification
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -26,6 +27,7 @@ INI_INT(server_max_sessions, 100, "Server max simultaneous client sessions");
 INI_STRING(server_title, "Unnamed server", "Server title");
 INI_INT(mem_budget_mb, 1024, "Hard cap (MB) on resident runtime cache memory in interactive sessions; 0 or less = unlimited");
 INI_BOOL(compress_v2, false, "Storage-v2 P3: write compressed value columns on -import (OFF until reader-side support lands -- tasks 23/24)");
+INI_INT(l1_cache_mb, 256, "Storage-v2 P4: budget cap (MB) on the L1 converted-window cache; 0 or less = no L1 enforcement");
 
 INI_BOOL(email_enable, false, "Enable email autochartist events");
 INI_STRING(email_user, "", "Email username");
@@ -624,6 +626,215 @@ static void CodecbenchRun(const Vector<String>& tokens) {
 	Cout() << "\nCODECBENCH: Complete. Recommended default codec: " << recommended_codec << "\n";
 }
 
+// ============================================================================
+// Storage-v2 P4 task #25/-l1bench -- headless L1 converted-window cache verification.
+// Pure computational workload (no System/MetaTrader/file-backed storage): builds a
+// synthetic quantized corpus, encodes it through the default codec into an
+// in-memory L0 stand-in served via the L1BlockFetcher seam, then exercises the
+// full tier policy end-to-end:
+//   A) iterator-shape forward walk (replay access shape) with exact ground-truth
+//      comparison per block,
+//   A2) trailing re-read pass -- every block must now be a HIT with no new fetches,
+//   B) live-EA last-N pinning: pin the newest blocks, enforce a forced-small budget,
+//      pinned entries must survive while unpinned LRU victims are reclaimed,
+//   C) unpin + re-enforce: budget ceiling reached with nothing pinned left,
+//   plus a named-refusal check (unknown key => Acquire false, nothing stored).
+// Audit trail to bin\tmp\l1-bench.txt (import-report style, never chat-only).
+static void L1BenchRun(const Vector<String>& tokens) {
+	Cout() << "L1BENCH: Starting L1 window-cache verification...\n";
+
+	int nblocks = 8;                       // default corpus size; token[0] may override
+	if (!tokens.IsEmpty())
+		nblocks = ScanInt(tokens[0]);
+	if (nblocks <= 0)
+		nblocks = 8;
+
+	ColumnCodec* codec = CreateBitmapVarintCodec();   // factory auto-registers into CodecRegistry
+	if (!codec) {
+		Cout() << "L1BENCH ERROR: Failed to register bitmapvarint codec\n";
+		return;
+	}
+
+	const int BLOCK_ROWS = 1024;           // logical block granularity under test
+	const int SYM = 1, TF = 1, COL = 0;    // synthetic identity for the corpus
+
+	// Synthetic EURUSD-like quantized series (LCG random walk x100000 domain,
+	// same generator family as the -codecbench TRENDING regime).
+	Vector<int64> series;
+	series.SetCount(nblocks * BLOCK_ROWS);
+	uint64 rs = 987654321ULL;
+	int64 carry = 100000;
+	for (int i = 0; i < series.GetCount(); i++) {
+		rs = rs * 6364136223846793005ULL + 1442695040888963407ULL;
+		carry += (rs % 10) - 3;
+		series[i] = carry;
+	}
+
+	// Encode every block through the persisted framing => in-memory "L0".
+	struct BlobSlot : Moveable<BlobSlot> { // Moveable<> REQUIRED for Vector elements in this fork
+		L1Key key;
+		CodecBlob blob;
+	};
+	Vector<BlobSlot> l0;
+	int64 encoded_total = 0;
+	bool encode_ok = true;
+	for (int b = 0; b < nblocks && encode_ok; b++) {
+		Vector<int64> blk;
+		blk.SetCount(BLOCK_ROWS);
+		for (int r = 0; r < BLOCK_ROWS; r++)
+			blk[r] = series[b * BLOCK_ROWS + r];
+		CodecBlob blob;
+		if (!codec->EncodeBlock(blk.Begin(), BLOCK_ROWS, blob)) {
+			Cout() << "L1BENCH ERROR: encode failed at block " << b << "\n";
+			encode_ok = false;
+			break;
+		}
+		BlobSlot slot;
+		slot.key = L1Key(SYM, TF, COL, b);
+		slot.blob = blob;
+		l0.Add(slot);
+		encoded_total += (int64)blob.Size();
+	}
+	if (!encode_ok)
+		return;
+
+	// Fetcher serving the corpus through the SAME seam the future file-backed
+	// ZOCOD reader will use (P3 tasks #23/#24) -- proves store/policy behavior
+	// independent of disk-side work that does not exist yet.
+	struct CorpusFetcher : L1BlockFetcher {
+		const Vector<BlobSlot>* corpus;
+		CorpusFetcher(const Vector<BlobSlot>* c) : corpus(c) {}
+		bool Fetch(const L1Key& key, CodecBlob& out_blob) override {
+			for (int i = 0; i < corpus->GetCount(); i++)
+				if ((*corpus)[i].key == key) {
+					out_blob = (*corpus)[i].blob;
+					return true;
+				}
+			return false;                   // unknown key: named refusal, never guess-fill
+		}
+	};
+	CorpusFetcher fetcher(&l0);
+	L1WindowCache& l1 = L1WindowCache::Get();
+	l1.SetFetcher(&fetcher);
+	l1.Clear();
+
+	int checks = 0, fails = 0;
+
+	// ---- Phase A: iterator-shape forward walk (monotonic replay march) ----
+	for (int b = 0; b < nblocks; b++) {
+		L1Key key(SYM, TF, COL, b);
+		Vector<int64> rows;
+		checks++;
+		if (!l1.Acquire(key, rows) || rows.GetCount() != BLOCK_ROWS) {
+			Cout() << "L1BENCH FAIL: phase-A acquire block " << b << " refused\n";
+			fails++;
+			continue;
+		}
+		int bad = -1;
+		for (int r = 0; r < BLOCK_ROWS; r++)
+			if (rows[r] != series[b * BLOCK_ROWS + r]) { bad = r; break; }
+		if (bad >= 0) {
+			Cout() << "L1BENCH FAIL: phase-A block " << b << " row " << bad << " mismatch\n";
+			fails++;
+		}
+	}
+	int64 fetches_a = l1.Fetches();
+
+	// ---- Phase A2: trailing re-read (every block must hit, zero new fetches) ----
+	for (int b = 0; b < nblocks; b++) {
+		L1Key key(SYM, TF, COL, b);
+		Vector<int64> rows;
+		checks++;
+		if (!l1.Acquire(key, rows)) {
+			Cout() << "L1BENCH FAIL: phase-A2 miss on resident block " << b << "\n";
+			fails++;
+		}
+	}
+	if (l1.Fetches() != fetches_a) {
+		Cout() << "L1BENCH FAIL: phase-A2 refetched (" << IntStr64(l1.Fetches() - fetches_a) << " new)\n";
+		fails++;
+	}
+
+	// ---- Named-refusal check: unknown key must be refused, store untouched ----
+	{
+		L1Key bogus(SYM, TF, COL, 9999);
+		Vector<int64> rows;
+		checks++;
+		if (l1.Acquire(bogus, rows)) {
+			Cout() << "L1BENCH FAIL: bogus key was accepted\n";
+			fails++;
+		}
+	}
+
+	// ---- Phase B: live-EA last-N pinning under forced eviction pressure ----
+	int64 total_bytes = l1.ResidentBytes();
+	L1Key pin_newest(SYM, TF, COL, nblocks - 1);
+	L1Key pin_second(SYM, TF, COL, nblocks - 2);
+	l1.Pin(pin_newest);
+	l1.Pin(pin_second);
+	int64 budget = total_bytes / 2;        // force reclaiming roughly half the corpus
+	l1.Enforce(budget);
+	int64 after_b = l1.ResidentBytes();
+	checks++;
+	if (!l1.Find(pin_newest) || !l1.Find(pin_second)) {
+		Cout() << "L1BENCH FAIL: pinned entry evicted by sweep\n";
+		fails++;
+	}
+	// With equal-size windows and only 2 pins, the sweep should reach the budget
+	// exactly unless pins alone exceed it -- tolerate one window of overshoot.
+	if (after_b > budget + BLOCK_ROWS * sizeof(int64)) {
+		Cout() << "L1BENCH FAIL: budget not enforced (resident=" << IntStr64(after_b)
+		       << " budget=" << IntStr64(budget) << ")\n";
+		fails++;
+	}
+	// Pinned windows stay readable WITHOUT any fetch activity.
+	{
+		int64 f_before = l1.Fetches();
+		Vector<int64> rows;
+		checks++;
+		if (!l1.Acquire(pin_newest, rows) || l1.Fetches() != f_before) {
+			Cout() << "L1BENCH FAIL: pinned acquire caused refetch\n";
+			fails++;
+		}
+	}
+
+	// ---- Phase C: unpin everything; final enforcement reaches the ceiling ----
+	l1.Unpin(pin_newest);
+	l1.Unpin(pin_second);
+	l1.Enforce(budget);
+	checks++;
+	if (l1.ResidentBytes() > budget) {
+		Cout() << "L1BENCH FAIL: post-unpin sweep left resident=" << IntStr64(l1.ResidentBytes())
+		       << " > budget=" << IntStr64(budget) << "\n";
+		fails++;
+	}
+
+	// ---- Audit file + summary verdict ----
+	String audit_path = GetOverlookFile("l1-bench.txt");
+	FileOut audit(audit_path);
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	char ts[64];
+	wsprintfA(ts, "%04d-%02d-%02d %02d:%02d:%02d",
+	          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+	if (audit.IsOpen()) {
+		int64 raw_bytes = (int64)series.GetCount() * sizeof(int64);
+		audit << "# L1BENCH storage-v2 P4 (" << String(ts) << ")\n";
+		audit << "# corpus blocks=" << IntStr(nblocks) << " rows/block=" << IntStr(BLOCK_ROWS)
+		      << " codec=" << codec->Name() << "\n";
+		audit << "# raw_int64_bytes=" << IntStr64(raw_bytes)
+		      << " encoded_bytes=" << IntStr64(encoded_total) << "\n";
+		audit << "# " << l1.DescribeStats() << "\n";
+		audit << "# checks=" << IntStr(checks) << " fails=" << IntStr(fails) << "\n";
+		audit.Close();
+		Cout() << "Audit written to: " << audit_path << "\n";
+	}
+
+	Cout() << "L1BENCH: " << l1.DescribeStats() << "\n";
+	Cout() << "L1BENCH: checks=" << IntStr(checks) << " fails=" << IntStr(fails)
+	       << " -> " << (fails == 0 ? "PASS" : "FAIL") << "\n";
+}
+
 GUI_APP_MAIN {
 	//GenerateNets();
 	WriteKeepalive();
@@ -658,6 +869,8 @@ GUI_APP_MAIN {
 	Vector<String> venues_tokens;  // subcommand tokens collected after -venues
 	bool codecbenchemode = false;  // -codecbench A/B codec benchmark + default selection (storage-v2 P2)
 	Vector<String> codec_bench_tokens; // subcommand tokens collected after -codecbench
+	bool l1benchemode = false;     // -l1bench L1 window-cache verification (storage-v2 P4)
+	Vector<String> l1_bench_tokens; // optional [nblocks] token after -l1bench
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -686,6 +899,12 @@ GUI_APP_MAIN {
 			codecbenchemode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				codec_bench_tokens.Add(args[j]);
+		}
+		// -l1bench optional [nblocks] token, same collection pattern
+		if (args[i] == "-l1bench") {
+			l1benchemode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				l1_bench_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -747,6 +966,13 @@ GUI_APP_MAIN {
 	// Runs head-right-away like venues/hstinfo above.
 	if (codecbenchemode) {
 		CodecbenchRun(codec_bench_tokens);
+		return;
+	}
+
+	// Storage-v2 P4 task #25: L1 window-cache policy verification -- pure
+	// computational workload, runs head-right-away like venues/codecbench above.
+	if (l1benchemode) {
+		L1BenchRun(l1_bench_tokens);
 		return;
 	}
 

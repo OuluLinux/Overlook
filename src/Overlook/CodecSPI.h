@@ -38,6 +38,26 @@ namespace Overlook {
 struct CodecBlob : Moveable<CodecBlob> {
 	Vector<unsigned> b;
 
+	// Vector in this U++ fork has a user-defined move constructor, which
+	// IMPLICITLY DELETES its copy ctor/operator=. Any struct carrying a Vector
+	// member therefore needs hand-rolled element-wise copy semantics (build
+	// error C2280 at Vcont.h(168) otherwise -- hit by the P4 -l1bench corpus
+	// fetcher copying blobs). Same pattern proven in CacheBudget.cpp stash
+	// handling (SetCount + explicit loop).
+	CodecBlob() {}
+	CodecBlob(const CodecBlob& src) { CopyFrom(src); }
+	CodecBlob& operator=(const CodecBlob& src) {
+		if (this != &src)
+			CopyFrom(src);
+		return *this;
+	}
+	void CopyFrom(const CodecBlob& src) {
+		int n = src.b.GetCount();
+		b.SetCount(n);
+		for (int i = 0; i < n; i++)
+			b[i] = src.b[i];
+	}
+
 	unsigned Size() const { return (unsigned)b.GetCount(); }
 	void Reserve(int n) { b.Reserve(n); }
 	void PushByte(unsigned v) { b.Add(v & 0xFF); }
@@ -117,6 +137,13 @@ public:
 		if (!ReadVarUInt(probe, magic)) return false;      // magic placeholder slot
 		return false; // overridden in concrete classes with real parse paths
 	}
+
+	// Public header inspector for self-describing blobs (§5 mixed-store readability):
+	// validates magic/version then reports WHICH codec tag produced the blob plus its
+	// declared row count, WITHOUT assuming any particular codec up front. Registry-
+	// driven decode paths (storage-v2 P4 L1WindowCache) discover the scheme FROM the
+	// blob and look it up via CodecRegistry::ByTag before calling DecodeBlock.
+	static bool InspectHeader(const CodecBlob& blob, unsigned& out_tag, int& out_count);
 
 protected:
 	// Shared header parse used by subclasses & registry validation: verifies

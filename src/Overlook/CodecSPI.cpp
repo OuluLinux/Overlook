@@ -140,6 +140,33 @@ bool ColumnCodec::ParseHeader(const CodecBlob& blob, unsigned expect_tag, int& o
 	return true;
 }
 
+// Codec-agnostic header inspection (public; used by registry-driven decode
+// paths such as the storage-v2 P4 L1 window cache). Parses magic/version/
+// tag/count with NO expectation of which scheme produced the blob -- the
+// persisted tag byte tells the caller exactly which CodecRegistry entry to
+// hand the body to, which is what makes mixed stores readable (§5).
+bool ColumnCodec::InspectHeader(const CodecBlob& blob, unsigned& out_tag, int& out_count) {
+	BlobCursor c(blob);
+	unsigned m0, m1, m2, m3;
+	if (!c.Peek(m0) || !c.Skip()) return false;
+	if (!c.Peek(m1) || !c.Skip()) return false;
+	if (!c.Peek(m2) || !c.Skip()) return false;
+	if (!c.Peek(m3) || !c.Skip()) return false;
+	if (m0 != kBlobMagicBytes[0] || m1 != kBlobMagicBytes[1] ||
+	    m2 != kBlobMagicBytes[2] || m3 != kBlobMagicBytes[3]) return false;
+	unsigned ver;
+	if (!c.Peek(ver) || !c.Skip()) return false;
+	if (ver != kFormatVersion) return false;                // forward-compat gate
+	unsigned tag;
+	if (!c.Peek(tag) || !c.Skip()) return false;
+	uint64 cnt;
+	if (!ReadVarUInt(c, cnt)) return false;
+	if (cnt > (uint64)0x7FFFFFFF) return false;               // absurd-width guard
+	out_tag = tag;
+	out_count = (int)cnt;
+	return true;
+}
+
 // ===========================================================================
 // Scheme 1 (D4a): bitmap + varint zero-collapse off a block anchor.
 // Spec source: tmp/08-storage-architecture.md §4 primary encoding paragraph +

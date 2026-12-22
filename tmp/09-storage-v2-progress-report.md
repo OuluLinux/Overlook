@@ -12,7 +12,7 @@ preferably few simultaneously. Always release-build for verification; commit aft
 | P1 Venue detection & registry | 7 | 17, 18 | **DONE** (2026-12-22) — commits cc4b8c4, 782209a |
 | P2 Codec SPI + encoders + A/B | 8 | 19, 20, 21 | **DONE** (2026-12-22) — commits 624ce56 (task 19), bc33bb2 (task 20), d29a779 (task 21), 222e081 (decode fixes); **18/18 round-trips OK verified** after fixing two framing bugs (header cursor misalignment + interleaved-vs-blocked bitmap layout); default = bitmapvarint per measured ratios 0.128–0.161 |
 | P3 Class-A v2 format + migration | 9 | 22, 23, 24 | **Task #22 DONE** (33bf4d2 write path + 222e081 compress_v2 safety gate, default OFF until reader-side lands); tasks #23/#24 (LoadCache ZOCOD decode + purge-and-reexport migration) pending; full record in tmp/12-p3-worklog.md |
-| P4 Tiering L1 cache | 10 | 25, 26 | pending |
+| P4 Tiering L1 cache | 10 | 25, 26 | **Task #25 DONE** (2026-12-22) — L1WindowCache module + l1_cache_mb budget knob hooked into CacheBudget::Enforce + `-l1bench` headless verification (checks=20/36 fails=0 at 8/16-block corpora); task #26 (real-consumer wiring) awaits disk-backed fetcher from P3 #23/#24; full record in tmp/14-p4-worklog.md |
 | P5 Sub-M1 store + S1 recorder | 11 | 27, 28, 29 | pending |
 | P6 Windowing modes + scratch | 12 | 30, 31 | pending |
 | P7 Indicator-value cache | 13 | 32 | pending |

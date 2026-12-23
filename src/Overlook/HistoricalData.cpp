@@ -4,6 +4,8 @@
 #include "L1WindowCache.h"// P4 Task #26: L1 tier the wired page-in path serves through
 #include "SubM1Store.h"   // P5 Task #27: CacheRowWriter relocated here (shared writer)
                           // + class-B layout contract / day stamps / -subm1bench
+#include "SubM1Rec.h"     // P5 Task #29 on-demand path: FoldS1Columns/S1AggRow
+                          // derive S5/S15/S30 from a recorded S1 store at selection time
 #include "MergeReceipt.h" // Task #24: structured merge receipts (lab A6 second rendering)
 
 // ============================================================================
@@ -3920,6 +3922,82 @@ bool SeedSubm1HasInt(const Vector<int>& v, int x) {
 
 } // anonymous namespace (seedsubm1 helpers)
 
+// Shared slot emitter -- extracted verbatim-in-behavior from the stage-B
+// seed loop so BOTH paths (manual -seedsubm1 sweep and the on-demand
+// EnsureSubMinuteSlotForTf hook) write through one audited codepath:
+// delete-and-rebuild artifacts in place (idempotent), raw fixed-width f64
+// spans, template core.bin with poked row counts, prov re-emit + reload
+// audit. Provenance arrives here as PER-ROW codes (the run list expanded);
+// re-emitting sequentially reproduces identical runs. Named refusals only.
+bool SeedEmitTranslatedSlot(int sym_id, int tfi, const String& msuf,
+                            Vector<double>& o_col, Vector<double>& l_col, Vector<double>& h_col,
+                            Vector<double>& vol_col, Vector<double>& t_col, Vector<double>& new_col,
+                            int nrows, const Vector<byte>& row_prov, String& why) {
+	why.Clear();
+	if (row_prov.GetCount() != nrows) {
+		why = Format("prov rows %d != data rows %d", row_prov.GetCount(), nrows);
+		return false;
+	}
+
+	String croot = GetOverlookFile("corecache");
+	String tmpl_why;
+	String tmpl = FindCacheDir(croot, sym_id, 0, tmpl_why);
+	if (tmpl.IsEmpty()) {
+		why = "no M1 template dir: " + tmpl_why;
+		return false;
+	}
+
+	String tdir = AppendFileName(croot, Format("0-%d-%d-%s", sym_id, tfi, msuf));
+	RealizeDirectory(tdir);
+	if (!DirectoryExists(tdir)) {
+		why = "cannot create " + tdir;
+		return false;
+	}
+	for (int k = 0; k < 5; k++)
+		SeedRemoveIfExists(AppendFileName(tdir, Format("%d-%d-%d.bin", 0, kMergeBufIds[k], 0)));
+	SeedRemoveIfExists(AppendFileName(tdir, "0-4-0.bin"));
+	SeedRemoveIfExists(AppendFileName(tdir, "core.bin"));
+	SeedRemoveIfExists(AppendFileName(tdir, "prov.bin"));
+
+	Vector<double>* cols[6] = { &o_col, &l_col, &h_col, &vol_col, &t_col, &new_col };
+
+	bool write_ok = true;
+	for (int j = 0; j < 6 && write_ok; j++) {
+		String f = AppendFileName(tdir, Format("%d-%d-%d.bin", 0, j, 0));
+		SeedSubm1WriteColumn(f, cols[j]->Begin(), nrows);
+		FileIn probe(f);
+		if ((int)probe.GetSize() != nrows * (int)sizeof(double))
+			write_ok = false;
+	}
+	if (!write_ok) {
+		why = "write verify failed for " + tdir;
+		return false;
+	}
+
+	if (!SeedWriteCoreBin(tdir, AppendFileName(tmpl, "core.bin"), nrows)) {
+		why = "core.bin template write failed";
+		return false;
+	}
+
+	{
+		Prov::Writer pw;
+		for (int r = 0; r < nrows; r++)
+			pw.Add(row_prov[r]);
+		if (pw.Rows() != nrows || !pw.Save(tdir)) {
+			why = "prov re-emit failed for " + tdir;
+			return false;
+		}
+		Vector<Prov::Run> rt;
+		int rt_rows = 0;
+		String rt_census;
+		if (!(Prov::Load(tdir, rt, rt_rows, rt_census) && rt_rows == nrows)) {
+			why = "prov reload audit failed for " + tdir;
+			return false;
+		}
+	}
+	return true;
+}
+
 void SeedSubm1Run(const Vector<String>& tokens) {
 	// Codec registry is populated lazily by the writer-side factories; a pure
 	// reader pass must bootstrap it or DecodeBlobAt's ByTag returns null for
@@ -4075,20 +4153,6 @@ void SeedSubm1Run(const Vector<String>& tokens) {
 			continue;
 		}
 
-		// target dir: delete-and-rebuild artifacts in place (idempotent)
-		String tdir = AppendFileName(croot, Format("0-%d-%d-%s", sym_id, tfi, msuf));
-		RealizeDirectory(tdir);
-		if (!DirectoryExists(tdir)) {
-			ReportLn("SEEDSUBM1 REFUSE cannot create " + tdir);
-			refused++;
-			continue;
-		}
-		for (int k = 0; k < 5; k++)
-			SeedRemoveIfExists(AppendFileName(tdir, Format("%d-%d-%d.bin", 0, kMergeBufIds[k], 0)));
-		SeedRemoveIfExists(AppendFileName(tdir, "0-4-0.bin"));
-		SeedRemoveIfExists(AppendFileName(tdir, "core.bin"));
-		SeedRemoveIfExists(AppendFileName(tdir, "prov.bin"));
-
 		// translate roles and write raw fixed-width spans
 		// [0]=open <-src0  [1]=low <-src1  [2]=high <-src2
 		// [3]=vol-slot <-src5 tick_count (activity proxy; spread stays OUT)
@@ -4106,46 +4170,23 @@ void SeedSubm1Run(const Vector<String>& tokens) {
 		}
 		SeedSubm1CopyColumn(translated[4], col[4]);
 
-		bool write_ok = true;
-		for (int j = 0; j < 6 && write_ok; j++) {
-			String f = AppendFileName(tdir, Format("%d-%d-%d.bin", 0, j, 0));
-			SeedSubm1WriteColumn(f, translated[j].Begin(), nrows);
-			FileIn probe(f);
-			if ((int)probe.GetSize() != nrows * (int)sizeof(double))
-				write_ok = false;
-		}
-		if (!write_ok) {
-			ReportLn("SEEDSUBM1 REFUSE write verify failed for " + tdir);
-			refused++;
-			continue;
-		}
-
-		// core.bin: template byte-copy with the two row counts poked
-		if (!SeedWriteCoreBin(tdir, AppendFileName(tmpl, "core.bin"), nrows)) {
-			ReportLn("SEEDSUBM1 REFUSE core.bin template write failed for " + tdir);
-			refused++;
-			continue;
-		}
-
-		// prov.bin: re-emit runs verbatim + reload audit
+		// emit through the SHARED slot emitter (same audited codepath as the
+		// on-demand hook): runs expand to per-row codes, re-emit is identical
+		Vector<byte> row_codes;
+		row_codes.SetCount(nrows);
 		{
-			Prov::Writer pw;
+			int p = 0;
 			for (int rr = 0; rr < runs.GetCount(); rr++)
-				for (int c = 0; c < runs[rr].count; c++)
-					pw.Add(runs[rr].code);
-			if (pw.Rows() != nrows || !pw.Save(tdir)) {
-				ReportLn("SEEDSUBM1 REFUSE prov re-emit failed for " + tdir);
-				refused++;
-				continue;
-			}
-			Vector<Prov::Run> rt;
-			int rt_rows = 0;
-			String rt_census;
-			if (!(Prov::Load(tdir, rt, rt_rows, rt_census) && rt_rows == nrows)) {
-				ReportLn("SEEDSUBM1 REFUSE prov reload audit failed for " + tdir);
-				refused++;
-				continue;
-			}
+				for (int cc = 0; cc < runs[rr].count && p < nrows; cc++)
+					row_codes[p++] = runs[rr].code;
+		}
+		String em_why;
+		if (!SeedEmitTranslatedSlot(sym_id, tfi, msuf, translated[0], translated[1],
+		                            translated[2], translated[3], translated[4], translated[5],
+		                            nrows, row_codes, em_why)) {
+			ReportLn("SEEDSUBM1 REFUSE " + em_why);
+			refused++;
+			continue;
 		}
 
 		// light time-axis sanity: monotonicity violations are REPORTED, not
@@ -4172,6 +4213,277 @@ void SeedSubm1Run(const Vector<String>& tokens) {
 		rep.Flush();
 		rep.Close();
 	}
+}
+
+// ---------------------------------------------------------------------------
+// On-demand sub-minute materialization (#28 follow-up, Seppo 2026-12-23).
+// Selection-driven: System::CreateCore calls this for any sub-minute TF row
+// before LoadCache, so picking S5 in a chart folds the recorded S1 tape into
+// the class-A slot right then. Design constraints honoured here:
+//   - ONE source of truth: the class-B S1 store. Derived granularities are
+//     never read from pre-baked sibling dirs; they fold live via
+//     FoldS1Columns (D-P5-29-2 prov rule rides along per bucket).
+//   - Freshness gate is per-process and cheap: rec_cursor value + time-column
+//     byte size of the source store. Repeat selections skip the work; daemon
+//     growth invalidates on the next selection. Restarts rebuild once (the
+//     registry is memory-only by design -- no sidecar files inside cache slots
+//     that LoadCache would have to understand).
+//   - Thread serialization: CreateCore runs on worker threads; one static
+//     mutex guards registry AND slot writes (two charts selecting the same
+//     symbol+TF concurrently must not double-fold into the same dir).
+//   - Audit sink: tmp\s1ondemand.txt, borrowed through the g_import_report
+//     discipline under the same mutex (GUI builds have no console).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct OndemandSlotSig : Moveable<OndemandSlotSig> { // relocation-tag convention
+	String key;          // "symid:tfi"
+	long long cursor = 0; // source store rec_cursor at build time
+	long long tbytes  = 0; // source time-column byte size at build time
+};
+
+Vector<OndemandSlotSig> s_ondemand_sigs;
+Mutex s_ondemand_lock;
+FileOut* s_ondemand_audit = nullptr; // opened lazily once, under the mutex
+
+long long OndemandReadCursor(const String& store_dir) {
+	FileIn in(AppendFileName(store_dir, "rec_cursor"));
+	long long cur = 0;
+	if (!in.IsOpen())
+		return 0; // store predates the daemon (synth/bench corpora): cursor unknown
+	in % cur;
+	return cur;
+}
+
+long long OndemandColumnBytes(const String& file) {
+	FileIn in(file);
+	if (!in.IsOpen())
+		return -1;
+	return (long long)in.GetSize();
+}
+
+bool OndemandFresh(int sym_id, int tf_id, long long cursor, long long tbytes) {
+	String key = Format("%d:%d", sym_id, tf_id);
+	for (int i = 0; i < s_ondemand_sigs.GetCount(); i++)
+		if (s_ondemand_sigs[i].key == key) {
+			if (s_ondemand_sigs[i].cursor == cursor && s_ondemand_sigs[i].tbytes == tbytes)
+				return true;
+			s_ondemand_sigs.Remove(i); // stale entry -- replaced below after rebuild
+			break;
+		}
+	OndemandSlotSig sig;
+	sig.key = key; sig.cursor = cursor; sig.tbytes = tbytes;
+	s_ondemand_sigs.Add(sig);
+	return false;
+}
+
+} // anonymous namespace (ondemand helpers)
+
+static bool OndemandBuildSlotLocked(int sym_id, int tf_id, String& why) {
+	why.Clear();
+
+	// Import runs own cache building wholesale; materializing mid-import
+	// would fight the purge/re-export contract.
+	if (Config::import_data) {
+		why = "import mode";
+		return false;
+	}
+
+	System& sys = GetSystem();
+	if (sym_id < 0 || sym_id >= sys.GetSymbolCount()) {
+		why = "bad sym_id " + IntStr(sym_id);
+		return false;
+	}
+	if (tf_id < 0 || tf_id >= sys.GetPeriodCount()) {
+		why = "bad tf_id " + IntStr(tf_id);
+		return false;
+	}
+
+	String pname = sys.GetPeriodString(tf_id);
+	int gran = 0;
+	bool numeric = pname.GetCount() >= 2;
+	for (int k = 1; k < pname.GetCount(); k++)
+		if (pname[k] < '0' || pname[k] > '9')
+			numeric = false;
+	if (pname.Left(1) != "S" || !numeric) {
+		why = "not an S-row: " + pname;
+		return false;
+	}
+	for (int k = 1; k < pname.GetCount(); k++)
+		gran = gran * 10 + (pname[k] - '0');
+	if (gran <= 0 || gran != sys.GetPeriod(tf_id)) {
+		why = Format("S%d row period mismatch: table says %d s", gran, sys.GetPeriod(tf_id));
+		return false;
+	}
+
+	try {
+		String sym = sys.GetSymbol(sym_id);
+
+		// ---- locate the ONE class-B S1 store for this symbol ---------------
+		String root = GetOverlookFile("subm1");
+		if (!DirectoryExists(root)) {
+			why = "no subm1 root: " + root;
+			return false;
+		}
+		String src_dir;
+		String venue;
+		int matches = 0;
+		FindFile ff(AppendFileName(root, "*"));
+		while (ff) {
+			if (ff.IsFolder()) {
+				String v, s;
+				int g;
+				if (SeedSubm1ParseName(ff.GetName(), v, s, g) && g == 1 && s == sym) {
+					matches++;
+					src_dir = ff.GetPath();
+					venue = v;
+				}
+			}
+			ff.Next();
+		}
+		if (matches == 0) {
+			why = "no S1 store for " + sym;
+			return false;
+		}
+		if (matches > 1) {
+			why = "multi-venue ambiguity for " + sym + " (class-A slot has no venue dimension)";
+			return false;
+		}
+
+		// ---- freshness gate -------------------------------------------------
+		long long cursor = OndemandReadCursor(src_dir);
+		long long tbytes = OndemandColumnBytes(AppendFileName(src_dir, "0-4-0.bin"));
+		if (tbytes < 0) {
+			why = "source time column unreadable: " + src_dir;
+			return false;
+		}
+		if (OndemandFresh(sym_id, tf_id, cursor, tbytes)) {
+			why = "fresh";
+			return true;
+		}
+
+		// ---- runtime target resolution --------------------------------------
+		String msuf = ResolveRuntimeM1Suffix(sym_id);
+		if (msuf.IsEmpty()) {
+			why = "runtime suffix unresolved for sym_id=" + IntStr(sym_id);
+			return false;
+		}
+
+		// ---- read the six class-B columns through the real readers ----------
+		Vector<double> col[6];
+		int nrows = -1;
+		for (int j = 0; j < 6; j++) {
+			String cwhy;
+			int cn = SeedSubm1ReadColumn(AppendFileName(src_dir, Format("0-%d-0.bin", j)), col[j], cwhy);
+			if (cn < 0) {
+				why = "unreadable column " + Format("0-%d-0.bin", j) + ": " + cwhy;
+				return false;
+			}
+			if (j == 4)
+				nrows = cn;
+			else if (cn != nrows) {
+				why = Format("row-count mismatch col %d=%d vs time=%d", j, cn, nrows);
+				return false;
+			}
+		}
+		if (nrows <= 0) {
+			why = "empty S1 store";
+			return false;
+		}
+
+		// provenance -> per-row codes (fold rule D-P5-29-2 consumes these)
+		Vector<Prov::Run> runs;
+		int prov_rows = 0;
+		String prov_census;
+		if (!Prov::Load(src_dir, runs, prov_rows, prov_census) || prov_rows != nrows) {
+			why = "prov load failed/short for " + src_dir;
+			return false;
+		}
+		Vector<byte> row_codes;
+		row_codes.SetCount(nrows);
+		{
+			int p = 0;
+			for (int rr = 0; rr < runs.GetCount(); rr++)
+				for (int cc = 0; cc < runs[rr].count && p < nrows; cc++)
+					row_codes[p++] = runs[rr].code;
+		}
+
+		// ---- translate: direct (S1) or folded (S5/S15/S30) ------------------
+		Vector<double> to_col, tl_col, th_col, tv_col, tt_col, tn_col;
+		Vector<byte> out_codes;
+		String fwhy;
+		if (gran == 1) {
+			SeedSubm1CopyColumn(to_col, col[0]);
+			SeedSubm1CopyColumn(tl_col, col[1]);
+			SeedSubm1CopyColumn(th_col, col[2]);
+			tv_col.SetCount(nrows);
+			tn_col.SetCount(nrows);
+			for (int r = 0; r < nrows; r++) {
+				double ticks = col[5][r];
+				tv_col[r] = ticks;
+				tn_col[r] = ticks > 0.0 ? 1.0 : 0.0;
+			}
+			SeedSubm1CopyColumn(tt_col, col[4]);
+			out_codes.SetCount(nrows);
+			for (int r = 0; r < nrows; r++)
+				out_codes[r] = row_codes[r];
+		}
+		else {
+			Vector<S1AggRow> agg;
+			if (!FoldS1Columns(col[4], col[0], col[1], col[2], col[3], col[5], row_codes, gran, agg, fwhy)) {
+				why = "fold refused: " + fwhy;
+				return false;
+			}
+			int na = agg.GetCount();
+			to_col.SetCount(na); tl_col.SetCount(na); th_col.SetCount(na);
+			tv_col.SetCount(na); tt_col.SetCount(na); tn_col.SetCount(na);
+			out_codes.SetCount(na);
+			for (int r = 0; r < na; r++) {
+				to_col[r] = agg[r].o;
+				tl_col[r] = agg[r].l;
+				th_col[r] = agg[r].h;
+				tv_col[r] = agg[r].n;             // tick-count density survives as activity proxy
+				tt_col[r] = (double)agg[r].t;     // bucket-start epoch, granularity-divisible
+				tn_col[r] = agg[r].has_data ? 1.0 : 0.0;
+				out_codes[r] = agg[r].prov;       // D-P5-29-2 bucket provenance verbatim
+			}
+		}
+
+		// ---- emit through the shared audited slot emitter -------------------
+		String em_why;
+		if (!SeedEmitTranslatedSlot(sym_id, tf_id, msuf, to_col, tl_col, th_col,
+		                            tv_col, tt_col, tn_col, to_col.GetCount(), out_codes, em_why)) {
+			why = em_why;
+			return false;
+		}
+
+		if (!s_ondemand_audit) {
+			s_ondemand_audit = new FileOut(GetOverlookFile("s1ondemand.txt"));
+		}
+		FileOut* prev_rep = g_import_report;
+		g_import_report = (s_ondemand_audit && s_ondemand_audit->IsOpen()) ? s_ondemand_audit : nullptr;
+		ReportLn(Format("ONDEMAND OK sym=%s(%d) tf=%s gran=%d src=%s venue=%s rows=%d first=%lld last=%lld cursor=%lld tbytes=%lld",
+		          sym, sym_id, pname, gran, src_dir, venue, to_col.GetCount(),
+		          (long long)tt_col[0], (long long)tt_col[to_col.GetCount() - 1], cursor, tbytes));
+		g_import_report = prev_rep;
+
+		return true;
+	}
+	catch (...) {
+		why = "unexpected exception";
+		return false;
+	}
+}
+
+bool EnsureSubMinuteSlotForTf(int sym_id, int tf_id, String& why) {
+	// One mutex guards the registry AND every slot write: CreateCore runs on
+	// worker threads and two charts selecting the same symbol+TF must never
+	// double-fold into the same cache dir.
+	s_ondemand_lock.Enter();
+	bool ok = OndemandBuildSlotLocked(sym_id, tf_id, why);
+	s_ondemand_lock.Leave();
+	return ok;
 }
 
 }

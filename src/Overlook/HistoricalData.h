@@ -157,6 +157,19 @@ public:
 // in place on every run. Optional token[0] = SYMBOL filter (staged runs).
 void SeedSubm1Run(const Vector<String>& tokens);
 
+// On-demand sub-minute materialization (#28 follow-up, Seppo 2026-12-23:
+// "when user selects S5 in graph, it's calculated then from S1"). Called by
+// System::CreateCore for sub-minute TF rows: S1 materializes straight from
+// its class-B store; S5/S15/S30 fold from that SAME S1 tape through
+// FoldS1Columns (bucket prov rule D-P5-29-2), then land in the runtime cache
+// slot through the exact stage-B emitter -- charts render cached rows only,
+// unchanged. A per-process freshness gate keyed on the source store's
+// rec_cursor + time-column size skips refolds within a session while still
+// picking up daemon-tape growth on the next selection. Every refusal is
+// NAMED (D12) via `why`; failure leaves the slot as-is (empty chart series,
+// the pre-hook behavior). Returns true when the slot is ready-or-fresh.
+bool EnsureSubMinuteSlotForTf(int sym_id, int tf_id, String& why);
+
 }
 
 #endif

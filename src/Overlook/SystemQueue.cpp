@@ -380,6 +380,19 @@ void System::CreateCore(CoreItem& ci) {
 		c.IO(arg);
 	}
 	
+	// On-demand sub-minute materialization (Seppo 2026-12-23): selecting an
+	// S-row TF folds its class-B store here -- S1 straight from the store,
+	// S5/S15/S30 via FoldS1Columns from that same S1 tape -- so the LoadCache
+	// below finds a populated slot. Charts render cached rows only; this keeps
+	// that contract while making derived granularities selection-driven.
+	// Failures are NAMED-and-logged only: the chart falls back to the empty
+	// series exactly as before this hook existed.
+	if (ci.sym >= 0 && ci.tf >= 0 && GetPeriod(ci.tf) < 60) {
+		String ondwhy;
+		if (!EnsureSubMinuteSlotForTf(ci.sym, ci.tf, ondwhy))
+			LOG("OnDemand subminute slot not ready sym=" << ci.sym << " tf=" << ci.tf << ": " << ondwhy);
+	}
+
 	// Initialize
 	c.InitAll();
 	c.LoadCache();

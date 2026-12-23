@@ -31,26 +31,68 @@ regression-checked against all prior harnesses before commit:
 mgr statuses synced for all of the above; Plans repo committed through
 `33b31ad`/merge `4b0e4bf`.
 
-### AWAITS SEPPo'S DECISION (blocked on input, not on work)
+### RESOLVED 2026-12-23 (all three former "awaits decision" items settled by Seppo)
 
-**#23 P3 destructive purge half.** The protective half shipped (merge guards +
--v2audit census: 1065 dirs, 1063 legacy, zero anomalies). The D1 purge-&-re-export
-that would actually DELETE old-format dirs is blocked on the sequencing choice
-recorded in tmp/12-p3-worklog.md options A/B/C. Fact base: bin\data\ carries only
-21 symbols' zips vs ~118 cached symbol dirs, so a literal purge is lossy in
-practice (the zips to rebuild from do not exist for most symbols). compress_v2
-stays OFF until this lands. **Decision needed: A / B / C (or a fourth option).**
+**#23 P3 destructive purge half — UNBLOCKED, EXECUTING.** Seppo ordered
+"Delete old, assuming that zips can be re-downloaded" (2026-12-23). The earlier
+fact-base claim ("zips do not exist for most symbols") was WRONG and is
+corrected: two live resume-safe sweeps proved the histdata corpus COMPLETE —
+`saved=0 skipped=477 unavailable=21 failed=0`, i.e. all 477 year-zips for the
+full 21-pair allowed universe are on disk in bin\data\. The ~97 extra cached
+symbol dirs are MT4 `.hst`-merge symbols that never had histdata zips; they are
+recoverable via `-merge` from the Weltrade-Demo history dir (still present).
+The purge is unconditional inside ExportToCache ("CORECACHE PURGED"), so the
+D1 migration = run `-import`: launched 2026-12-23 (first live run of the new
+loader-window progress UI), followed by a `-merge` re-overlay. compress_v2 stays
+OFF until Seppo explicitly flips it after the rebuild verifies.
 
-**#29 GUI timeframe increment.** Headless core done (FoldS1Columns + -s1derive
-59/59). Remaining: period-unit semantics decision for GetMinutePeriod consumers
-(six indicator guards need a settled meaning) + cache_dir redirect seam.
-**Decision needed: period-unit semantics.**
+**#29 GUI timeframe increment — what is left, and the decision (now MADE).**
+
+What is DONE: the sub-minute timeframes (S1 = 1-second bars, plus S5/S15/S30)
+are already derived correctly server-side from the recorded tick stream and
+proven headless (`-s1derive` 59/59 PASS). The bars exist; nothing about the
+derivation itself is open.
+
+What is MISSING: the GUI timeframe selector cannot show or open S1...S30 charts
+yet — and before that wiring can ship safely, one question about an existing
+helper had to be answered.
+
+The question, plainly: several indicators ask the system *"how many minutes is
+one bar of this chart?"* (`GetMinutePeriod`) and then branch on the answer —
+e.g. skipping computation when the chart is too fast, or scaling a threshold by
+bar length. Until now every chart was M1 or slower, so that number was always
+a whole number >= 1. If users can open an S1 chart, the honest answer for it is
+"one second" = 1/60 of a minute — a fraction none of the six guarded
+indicators has ever seen. Three candidate meanings were on the table:
+
+- **(a) Round up to whole minutes** (S1 reports 1 minute): guards keep working
+  untouched, but the reported granularity lies (an S1 chart looks exactly like
+  an M1 chart to every indicator).
+- **(b) Report true fractional minutes** (S1 reports 0.0167): exact, but all
+  six guards must be audited for divide-by-zero / threshold behaviour below 1
+  before shipping.
+- **(c) Refuse sub-minute charts to those indicators** (guards named-refuse
+  S1..S30): smallest change, fails safe and visibly.
+
+**DECIDED — Seppo chose (c), 2026-12-23.** The six guarded indicators will
+named-refuse S1..S30 charts (RefusedByDesign-style visible refusal, never a
+silent wrong number); no guard arithmetic changes, no fractional-minute
+semantics are introduced anywhere.
+
+The second, smaller piece needs NO decision: derived-TF caches must live under
+their own cache-directory key so S1..S30 data can never collide with M1 files
+(the "cache_dir redirect seam"). Mechanical, and now unblocked — the GUI
+timeframe increment (#29 remainder) can proceed on this basis.
 
 **Cleanup-project stragglers (phases 3-6, open since 2026-12-20):**
 - E1 mirror sync both sides — Windows/Z: and Linux sides of the repos; mechanical
   once scheduled (this session already exercised the Z: side heavily).
-- E2 GitHub default-branch decision — archive branch vs tidy main as default;
-  affects what clone-default shows collaborators. **Decision needed.**
+- E2 GitHub default-branch — **DECIDED+EXECUTED 2026-12-23**: ONE branch only
+  (`master`, per Seppo). Master force-moved from the archive tip to the tidy
+  tip (was on separate `main`); `main` deleted locally+remotely; untouched
+  683-commit history preserved under tag `archive/pre-tidy-2026-12-20` (pushed)
+  + bundle. Default stays master → front page shows current work. README/AGENTS
+  rewritten for single-branch reality (commit e7555d6).
 - C-X extract SubWindowCtrl to BazaarCore — code move across repos; no decision,
   just sequencing (touches build roots on both machines).
 - D4 C++ HistData downloader — the histdata.com fetcher exists inside Overlook
@@ -176,16 +218,14 @@ instead. Saved to project memory.
 
 ## 4. Does this need decisions? (Seppo's question, answered per item)
 
-**YES — genuinely blocked on you:**
-1. **#23 purge sequencing**: choose A / B / C from tmp/12-p3-worklog.md (or define
-   a fourth). Everything else about migration is built and waiting; this single
-   call unblocks compress_v2 turning ON.
-2. **#29 period-unit semantics**: what GetMinutePeriod means for the six guarded
-   indicators (and thus how S5/S15/S30 expose themselves to the GUI timeframe
-   controls). Headless derivation already works; the GUI increment waits on this.
-3. **E2 default-branch**: which branch GitHub shows as default (archive vs tidy
-   main) — cosmetic but irreversible-ish in practice (collaborators' clones follow
-   it).
+**Nothing — all three former blockers were settled by Seppo on 2026-12-23:**
+1. **#23 purge**: "Delete old" ordered; zip corpus proven complete beforehand;
+   purge-rebuild `-import` is executing now (details in section 1). Remaining
+   micro-decision afterwards: whether to flip `compress_v2` ON for future runs.
+2. **#29 period-unit semantics**: chose **(c)** — the six guarded indicators
+   named-refuse S1..S30 charts; no fractional-minute semantics anywhere
+   (full plain-language write-up in section 1).
+3. **E2 default-branch**: single branch `master` executed (section 1 stragglers).
 
 **NO — proceed autonomously whenever you want them scheduled:**
 - #32/#25 production wirings (live-window work, seams documented; I can take them

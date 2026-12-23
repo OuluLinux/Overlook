@@ -129,9 +129,12 @@ earlier receipt-verification run; its work completed — receipt verified — bu
 the process sat in the known exit-idle teardown stall ever since).
 
 Note: tmp/21-status-and-decisions.md could not be edited repeatedly (EPERM on
-atomic rename) — RestartManager names **okular (PID 28364)** as the holder.
-The plain-language #29 rewrite is prepared and will land as soon as the file
-is closed in Okular (or okular is killed on Seppo's word).
+atomic rename) — RestartManager named **okular (PID 28364)** as the holder.
+Seppo ordered it killed / closed it himself (file writable again); the
+plain-language #29 rewrite landed with his option-(c) decision recorded
+(2026-12-23), plus section-1/section-4 updates marking all three former
+decision blockers resolved (#23 purge executing, #29 = option c, E2 = single
+master branch).
 
 ## 6. Post-consolidation actions
 

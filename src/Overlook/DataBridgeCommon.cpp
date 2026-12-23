@@ -98,7 +98,7 @@ void DataBridgeCommon::Init() {
 		
 		tfs.Clear();
 		for(int i = 0; i < mt.GetTimeframeCount(); i++)
-			tfs.Add(mt.GetTimeframe(i));
+			tfs.Add(mt.GetTimeframeMinutes(i)); // broker-native MINUTES: DownloadHistory speaks the terminal's MQL domain
 		
 		// Get maximum of 6 chars strings to match src symbols
 		short_ids.Clear();
@@ -509,11 +509,11 @@ void DataBridgeCommon::RefreshTimeBuffers() {
 		
 		int64 time = time_buf.GetCount() ? time_buf.Top() : 0;
 		int shift = time_buf.GetCount() - 1;
-		int minperiod = sys.GetPeriod(i);
-		
+		int tf_secs = sys.GetPeriod(i);
+
 		while (time < now) {
-			
-			time += minperiod * 60;
+
+			time += tf_secs; // periods table is seconds-based (2026-12-23)
 			
 			if (time > now)
 				break;
@@ -543,14 +543,13 @@ bool DataBridgeCommon::SyncData(int tf, int64 time, int& shift) {
 	System& sys = GetSystem();
 	
 	Time utc_time = Time(1970,1,1) + time;
-	#ifndef flagSECONDS
-	ASSERT(utc_time.second == 0);
-	#endif
+	// The minute-only ASSERT(utc_time.second == 0) is gone: the grid must stay
+	// valid once sub-minute TF rows arrive (mgr #29 phase 2).
 	int wday = DayOfWeek(utc_time);
 	if (wday == 6 || (wday == 0 && utc_time.hour < 21) || (wday == 5 && utc_time.hour >= 22))
 		return false;
 	
-	int minperiod = sys.GetPeriod(tf);
+	int tf_secs = sys.GetPeriod(tf);
 	bool is_phase = tf >= PHASETF;
 	int phase = tf - PHASETF;
 	
@@ -559,30 +558,19 @@ bool DataBridgeCommon::SyncData(int tf, int64 time, int& shift) {
 	Time t;
 	if (shift < 0) {
 		shift = -1;
-		#ifndef flagSECONDS
-		t = Time(1970,1,1) + Config::start_time - 60 * minperiod;
-		#else
-		t = Time(1970,1,1) + Config::start_time - 1 * minperiod;
-		#endif
+		t = Time(1970,1,1) + Config::start_time - tf_secs;
 	} else {
 		if (time_buf.IsEmpty())
 			return false;
 		shift = time_buf.GetCount() - 1;
 		t = Time(1970,1,1) + time_buf.Top();
-		#ifndef flagSECONDS
-		ASSERT(t.second == 0);
-		#endif
 	}
 	if (utc_time < t)
 		return false;
 	
 	if (t < utc_time) {
 		shift++;
-		#ifdef flagSECONDS
-		t += 1 * minperiod;
-		#else
-		t += 60 * minperiod;
-		#endif
+		t += tf_secs;
 		while (t < utc_time) {
 			int wday = DayOfWeek(t);
 			if ((!is_phase && !(wday == 6 || (wday == 0 && t.hour < 22) || (wday == 5 && t.hour >= 21))) || (is_phase && IsPhaseTime(phase, wday, t))) {
@@ -598,11 +586,7 @@ bool DataBridgeCommon::SyncData(int tf, int64 time, int& shift) {
 				
 				shift++;
 			}
-			#ifdef flagSECONDS
-			t += 1 * minperiod;
-			#else
-			t += 60 * minperiod;
-			#endif
+			t += tf_secs;
 		}
 	}
 	else if (shift == -1) {

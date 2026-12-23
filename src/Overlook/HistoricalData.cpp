@@ -88,7 +88,7 @@ void ReportLn(const String& line) {
 // Forward declarations -- definitions live in the aggregation-helper block
 // below; FinalizeSymbol needs them while staging each symbol.
 namespace {
-	bool PeriodSupported(int mins);
+	bool PeriodSupported(int secs);
 	bool FloorBucket(const Time& t, int mins, Time& out);
 }
 
@@ -176,16 +176,16 @@ void HistoricalDataImport::InitTfPeriods() {
 	tf_periods.Clear();
 	System& sys = GetSystem();
 	for (int tfi = 0; tfi < sys.GetPeriodCount(); tfi++) {
-		int mins = sys.GetPeriod(tfi);
-		if (mins <= 1) continue;             // M1 staged as-is, no grid needed
-		if (!PeriodSupported(mins)) {
+		int secs = sys.GetPeriod(tfi);       // periods table is seconds-based (2026-12-23)
+		if (secs <= 60) continue;            // M1 (finest broker TF) staged as-is, no grid needed; also skips the D1.N phase placeholders
+		if (!PeriodSupported(secs)) {
 			ReportLn("TF[" + IntStr(tfi) + "] " + sys.GetPeriodString(tfi)
-			         + " (" + IntStr(mins) + "m): unsupported bucket size -- skipped");
+			         + " (" + IntStr(secs) + "s): unsupported bucket size -- skipped");
 			continue;
 		}
 		TfPeriod& slot = tf_periods.Add();
 		slot.tfi = tfi;
-		slot.mins = mins;
+		slot.secs = secs;
 		slot.name = sys.GetPeriodString(tfi);
 	}
 }
@@ -367,7 +367,7 @@ void HistoricalDataImport::FinalizeSymbol() {
 		master_keys.FindAdd(t);
 		for (int k = 0; k < tf_periods.GetCount(); k++) {
 			Time bs;
-			if (FloorBucket(t, tf_periods[k].mins, bs))
+			if (FloorBucket(t, tf_periods[k].secs / 60, bs)) // calendar floater takes minutes -- see its unit-boundary note
 				tf_periods[k].grid.FindAdd(bs);
 		}
 	}
@@ -539,11 +539,12 @@ struct AggBar : Moveable<AggBar> {
 };
 
 // Calendar periods this exporter knows how to floor. Sub-day timeframes must
-// divide the day evenly (all standard broker TFs do: 5/15/30/60/120/240/720).
-bool PeriodSupported(int mins) {
-	if (mins <= 0) return false;
-	if (mins < 1440) return 1440 % mins == 0;
-	return mins == 1440 || mins == 10080 || mins == 43200;
+// divide the day evenly (all standard broker TFs do: 300/900/1800/3600/7200/
+// 14400/43200 seconds). Unit: SECONDS, matching the periods table.
+bool PeriodSupported(int secs) {
+	if (secs <= 0) return false;
+	if (secs < 86400) return 86400 % secs == 0;
+	return secs == 86400 || secs == 604800 || secs == 2592000;
 }
 
 void StepDayBack(int& y, int& m, int& d) {
@@ -557,6 +558,11 @@ void StepDayBack(int& y, int& m, int& d) {
 
 // Floor a timestamp onto its timeframe bucket start using pure calendar-field
 // math (no epoch/TZ arithmetic -- source times are wall-clock fields).
+// UNIT BOUNDARY: deliberately keeps its MINUTE-domain parameter -- imported
+// history is minute-granular and the constants below are day/week/month keyed.
+// Callers convert once from the seconds-based table (tp.secs / 60). If
+// sub-minute derivation ever lands in -import, this function grows a seconds
+// branch instead of silently mis-flooring.
 bool FloorBucket(const Time& t, int mins, Time& out) {
 	if (mins >= 1440) {
 		if (mins == 1440) {                      // D1
@@ -1861,13 +1867,13 @@ void HistoricalDataImport::ExportToCache() {
 		String period_dump;
 		for (int i = 0; i < sys.GetPeriodCount(); i++)
 			period_dump += IntStr(i) + "=" + sys.GetPeriodString(i)
-			             + "(" + IntStr(sys.GetPeriod(i)) + "m) ";
+			             + "(" + IntStr(sys.GetPeriod(i)) + "s) ";
 		ReportLn("PERIOD TABLE " + period_dump);
 
 		for (int k = 0; k < tf_periods.GetCount(); k++) {
 			TfPeriod& tp = tf_periods[k];
 			int tfi = tp.tfi;
-			int mins = tp.mins;
+			int secs = tp.secs;
 			LoaderProgress(k, tf_periods.GetCount(),
 			               "Deriving aggregate TFs: " + tp.name + "...");
 
@@ -1875,7 +1881,7 @@ void HistoricalDataImport::ExportToCache() {
 			Sort(grid_sorted);
 			int gn = grid_sorted.GetCount();
 			ReportLn("TF EXPORT [" + IntStr(tfi) + "] " + tp.name
-			         + " bucket=" + IntStr(mins) + "m grid=" + IntStr(gn));
+			         + " bucket=" + IntStr(secs) + "s grid=" + IntStr(gn));
 
 			for (int i = 0; i < symbols.GetCount(); i++) {
 				if (sym_ids[i] == -1) continue;
@@ -1942,7 +1948,7 @@ void HistoricalDataImport::ExportToCache() {
 				while (seq.Next(tk)) {
 					consumed++;
 					Time bs;
-					if (!FloorBucket(tk.t, mins, bs))
+					if (!FloorBucket(tk.t, secs / 60, bs)) // calendar floater takes minutes -- see its unit-boundary note
 						continue; // pre-validated by PeriodSupported; belt-and-braces
 					if (!seeded) {
 						// Prefix carry: raw first tick, volume 0 -- mirrors the
@@ -3059,7 +3065,7 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 						Time st;
 						st.Set((int64)vt + EPOCH1970);
 						Time bs;
-						if (!FloorBucket(st, tp.mins, bs))
+						if (!FloorBucket(st, tp.secs / 60, bs)) // calendar floater takes minutes -- see its unit-boundary note
 							continue;              // pre-validated period; belt-and-braces
 						folded++;
 						if (!seeded) {

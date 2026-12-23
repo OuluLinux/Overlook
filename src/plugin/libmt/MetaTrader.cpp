@@ -1117,7 +1117,7 @@ const Vector<PriceTf>&	MetaTrader::_GetTickData() {
 	for(int i = 0; i < tf_count; i++) {
 		
 		// Load timeframe header
-		int tf = GET_INT(); ASSERT(GetTimeframe(i) == tf);
+		int tf = GET_INT(); ASSERT(GetTimeframeMinutes(i) == tf);
 		
 		// Load timeframe symbol header
 		int symbol_count = GET_INT();

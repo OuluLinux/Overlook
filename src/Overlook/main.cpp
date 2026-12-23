@@ -964,11 +964,7 @@ GUI_APP_MAIN {
 	// Set persistent starting time
 	if (Config::start_time == 0) {
 		Time t = GetUtcTime();
-		#ifndef flagSECONDS
-		t -= 2*30*24*60*60;
-		#else
-		t -= 14*24*60*60;
-		#endif
+		t -= 2*30*24*60*60; // ~2-month backfill window (the branch production builds always took)
 		t.hour = 0;
 		t.minute = 0;
 		t.second = 0;

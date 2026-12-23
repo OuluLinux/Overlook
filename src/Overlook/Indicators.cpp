@@ -2596,7 +2596,9 @@ void SpeculationOscillator::Start() {
 	else
 		counted--;
 	
-	double limit = 10.0 / 60.0 * GetMinutePeriod();
+	// Volume floor scaled to bar duration -- 10 units per hour of this TF.
+	// Numerically identical to the old 10.0/60.0*minutes form.
+	double limit = 10.0 / 3600.0 * GetSecondPeriod();
 	
 	for (int i = counted; i < bars; i++) {
 		SetSafetyLimit(i);
@@ -4696,15 +4698,15 @@ void PeriodicalChange::Init() {
 	SetCoreLevelCount(1);
 	SetCoreLevel(0, 0.0);
 	
-	tfmin = GetMinutePeriod();
-	int w1 = 7 * 24 * 60;
+	tfsecs = GetSecondPeriod();
+	int w1 = 7 * 24 * 3600; // one week in seconds
 	int count = 0;
-	
+
 	split_type = 0;
 	if (GetTf() >= PHASETF)		{count = 7; split_type = 1;}
-	else if (tfmin >= w1)		{count = 4;	split_type = 2;}
-	else if (tfmin >= 24 * 60)	{count = 7; split_type = 1;}
-	else						{count = 7 * 24 * 60 / tfmin; split_type = 0;}
+	else if (tfsecs >= w1)		{count = 4;	split_type = 2;}
+	else if (tfsecs >= 24 * 3600)	{count = 7; split_type = 1;}
+	else						{count = 7 * 24 * 3600 / tfsecs; split_type = 0;}
 	
 	means.SetCount(count, 0.0);
 	counts.SetCount(count, 0);
@@ -4734,8 +4736,8 @@ void PeriodicalChange::Start() {
 		
 		if (split_type == 0) {
 			int wday = DayOfWeek(t);
-			int wdaymin = (wday * 24 + t.hour) * 60 + t.minute;
-			int avpos = wdaymin / tfmin;
+			int wdsecs = (wday * 24 + t.hour) * 3600 + t.minute * 60 + t.second;
+			int avpos = wdsecs / tfsecs;
 			Add(avpos, change);
 		}
 		else if (split_type == 1) {
@@ -4762,8 +4764,8 @@ void PeriodicalChange::Start() {
 		double av_change = 0;
 		if (split_type == 0) {
 			int wday = DayOfWeek(t);
-			int wdaymin = (wday * 24 + t.hour) * 60 + t.minute;
-			int avpos = wdaymin / tfmin;
+			int wdsecs = (wday * 24 + t.hour) * 3600 + t.minute * 60 + t.second;
+			int avpos = wdsecs / tfsecs;
 			av_change = means[avpos];
 		}
 		else if (split_type == 1) {
@@ -4996,9 +4998,9 @@ void VolatilitySlots::Init() {
 	SetBufferColor(0, Color(113, 42, 150));
 	SetBufferStyle(0, DRAW_LINE);
 	
-	int tf_mins = GetMinutePeriod();
-	if (tf_mins < 10080)
-		slot_count = (5 * 24 * 60) / tf_mins;
+	int tf_secs = GetSecondPeriod();
+	if (tf_secs < 604800) // below weekly granularity
+		slot_count = (5 * 24 * 3600) / tf_secs;
 	else
 		slot_count = 1;
 	
@@ -5018,7 +5020,7 @@ void VolatilitySlots::Start() {
 	if (counted == 0)
 		counted++;
 	
-	int tf_mins = GetMinutePeriod();
+	int tf_secs = GetSecondPeriod();
 	
 	for(int i = counted; i < bars; i++) {
 		
@@ -5026,7 +5028,7 @@ void VolatilitySlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i-1);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 60 + t.hour * 60 + t.minute) / tf_mins;
+			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			
 			double cur  = open_buf.Get(i);
@@ -5044,7 +5046,7 @@ void VolatilitySlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 60 + t.hour * 60 + t.minute) / tf_mins;
+			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			if (slot_id >= 0 && slot_id < stats.GetCount()) {
 				slot_id = (slot_id + shift) % stats.GetCount();
@@ -5086,9 +5088,9 @@ void VolumeSlots::Init() {
 	SetCoreLevelsColor(Silver);
 	SetCoreLevelsStyle(STYLE_DOT);
 	
-	int tf_mins = GetMinutePeriod();
-	if (tf_mins < 10080)
-		slot_count = (5 * 24 * 60) / tf_mins;
+	int tf_secs = GetSecondPeriod();
+	if (tf_secs < 604800) // below weekly granularity
+		slot_count = (5 * 24 * 3600) / tf_secs;
 	else
 		slot_count = 1;
 	
@@ -5104,7 +5106,7 @@ void VolumeSlots::Start() {
 	LabelSignal& sig = GetLabelBuffer(0, 0);
 	int bars = GetBars();
 	int counted = GetCounted();
-	int tf_mins = GetMinutePeriod();
+	int tf_secs = GetSecondPeriod();
 	
 	if (counted == 0)
 		counted++;
@@ -5116,7 +5118,7 @@ void VolumeSlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i-1);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 60 + t.hour * 60 + t.minute) / tf_mins;
+			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			
 			double vol  = vol_buf.Get(i-1);
@@ -5134,7 +5136,7 @@ void VolumeSlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 60 + t.hour * 60 + t.minute) / tf_mins;
+			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			if (slot_id >= 0 && slot_id < stats.GetCount()) {
 				slot_id = (slot_id + shift) % stats.GetCount();
@@ -5851,15 +5853,15 @@ void Anomaly::Init() {
 	SetCoreLevel(1, 0.5);
 	SetCoreLevel(2, 0.75);
 	
-	tfmin = GetMinutePeriod();
-	int w1 = 7 * 24 * 60;
+	tfsecs = GetSecondPeriod();
+	int w1 = 7 * 24 * 3600; // one week in seconds
 	int count = 0;
-	
+
 	split_type = 0;
 	if (GetTf() >= PHASETF)		{count = 7; split_type = 1;}
-	else if (tfmin >= w1)		{count = 4;	split_type = 2;}
-	else if (tfmin >= 24 * 60)	{count = 7; split_type = 1;}
-	else						{count = 7 * 24 * 60 / tfmin; split_type = 0;}
+	else if (tfsecs >= w1)		{count = 4;	split_type = 2;}
+	else if (tfsecs >= 24 * 3600)	{count = 7; split_type = 1;}
+	else						{count = 7 * 24 * 3600 / tfsecs; split_type = 0;}
 	
 	var.SetCount(count);
 }
@@ -5893,8 +5895,8 @@ void Anomaly::Start() {
 		OnlineVariance* var;
 		if (split_type == 0) {
 			int wday = DayOfWeek(t);
-			int wdaymin = (wday * 24 + t.hour) * 60 + t.minute;
-			int avpos = wdaymin / tfmin;
+			int wdsecs = (wday * 24 + t.hour) * 3600 + t.minute * 60 + t.second;
+			int avpos = wdsecs / tfsecs;
 			var = &this->var[avpos];
 		}
 		else if (split_type == 1) {
@@ -6689,11 +6691,7 @@ void Calendar::Start() {
 	int counted = GetCounted();
 	
 	
-	#ifdef flagSECONDS
-	int timestep = GetMinutePeriod(); // not "minutes" bug
-	#else
-	int timestep = GetMinutePeriod() * 60;
-	#endif
+	int timestep = GetSecondPeriod(); // bar length in seconds; pre/post-step math below unchanged
 	
 	int prepost_step = 3600;
 	int pre_step = max(1, prepost_step / timestep);
@@ -7183,9 +7181,11 @@ void SweetSpot::Start() {
 	int counted = GetCounted();
 	int bars = GetBars();
 	
-	int min_period = GetMinutePeriod();
-	int news_steps = max(1, news_delay / min_period);
-	int volat_steps = max(1, volat_delay / min_period);
+	// news_delay/volat_delay stay MINUTES in the UI (Arg range 1..1000 preserved);
+	// convert once here against the seconds-based period -- M1-equivalent: 60*60/60 = 60 steps.
+	int tf_secs = GetSecondPeriod();
+	int news_steps = max(1, news_delay * 60 / tf_secs);
+	int volat_steps = max(1, volat_delay * 60 / tf_secs);
 	
 	for (int i = counted; i < bars; i++) {
 		SetSafetyLimit(i + 1);

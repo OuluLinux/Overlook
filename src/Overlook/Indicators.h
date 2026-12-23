@@ -1166,7 +1166,7 @@ public:
 class PeriodicalChange : public Core {
 	Vector<double> means;
 	Vector<int> counts;
-	int split_type, tfmin;
+	int split_type, tfsecs; // bar length in SECONDS (periods table is seconds-based since 2026-12-23)
 	
 protected:
 	virtual void Start();
@@ -1467,7 +1467,7 @@ public:
 
 class Anomaly : public Core {
 	Vector<OnlineVariance> var;
-	int split_type, tfmin, inverse;
+	int split_type, tfsecs, inverse;
 	
 protected:
 	virtual void Start();

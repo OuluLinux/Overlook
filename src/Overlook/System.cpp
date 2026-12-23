@@ -156,15 +156,16 @@ void System::Init() {
 void System::FirstStart() {
 	MetaTrader& mt = GetMetaTrader();
 	if (Config::import_data && mt.GetSymbolCount() == 0) {
-		AddPeriod("M1", 1);
-		AddPeriod("M5", 5);
-		AddPeriod("M15", 15);
-		AddPeriod("M30", 30);
-		AddPeriod("H1", 60);
-		AddPeriod("H4", 240);
-		AddPeriod("D1", 1440);
-		AddPeriod("W1", 10080);
-		AddPeriod("MN1", 43200);
+		// Seconds-based table (2026-12-23): every period value is SECONDS.
+		AddPeriod("M1", 60);
+		AddPeriod("M5", 300);
+		AddPeriod("M15", 900);
+		AddPeriod("M30", 1800);
+		AddPeriod("H1", 3600);
+		AddPeriod("H4", 14400);
+		AddPeriod("D1", 86400);
+		AddPeriod("W1", 604800);
+		AddPeriod("MN1", 2592000);
 		return;
 	}
 	String pair1[4], pair2[4];
@@ -282,20 +283,19 @@ void System::FirstStart() {
 		
 		
 		
-		// Add periods
-		ASSERT(mt.GetTimeframe(0) == 1);
-		#ifdef flagSECONDS
-		AddPeriod("S1", 1);
-		AddPeriod("S15", 15);
+		// Add periods -- seconds-based table (2026-12-23). The ONE explicit
+		// minutes->seconds conversion lives here at the broker boundary:
+		// GetTimeframeMinutes() is MT-native (MQL Period() domain), everything
+		// downstream is seconds. Names and order unchanged from the minute era
+		// so existing cache indices stay valid; sub-minute rows (S1..S30) arrive
+		// with the GUI timeframe wiring (mgr #29 phase 2) -- inserting them now
+		// would shift every tf index and invalidate all corecaches.
+		ASSERT(mt.GetTimeframeMinutes(0) == 1);
 		for(int i = 0; i < mt.GetTimeframeCount(); i++)
-			AddPeriod(mt.GetTimeframeString(i), mt.GetTimeframe(i) * 60);
-		#else
-		for(int i = 0; i < mt.GetTimeframeCount(); i++)
-			AddPeriod(mt.GetTimeframeString(i), mt.GetTimeframe(i));
+			AddPeriod(mt.GetTimeframeString(i), mt.GetTimeframeMinutes(i) * 60);
 		AddPeriod("H12", 12*60);
 		for(int i = 0; i < 5; i++)
-			AddPeriod("D1." + IntStr(i+2), 1);
-		#endif
+			AddPeriod("D1." + IntStr(i+2), 60);
 		
 		
 		
@@ -336,9 +336,10 @@ void System::Deinit() {
 }
 
 void System::AddPeriod(String nice_str, int period) {
-	int count = periods.GetCount();
-	
-	if (count == 0 && period != 1)
+	// The old rule "first period must be M1 == 1" pinned the table to minute
+	// units. Since 2026-12-23 the table is seconds-based (first row is usually
+	// M1 == 60); only a sane positive value is required. Nothing reads periods[0].
+	if (period <= 0)
 		throw DataExc();
 	
 	period_strings.Add(nice_str);

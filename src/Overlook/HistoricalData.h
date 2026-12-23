@@ -40,7 +40,7 @@ private:
 
 	struct TfPeriod : Moveable<TfPeriod> { // one broker period > M1 + its parse-time grid
 		int tfi;                    // index into the System period table
-		int mins;                   // bucket length in minutes
+		int secs;                   // bucket length in SECONDS (periods table is seconds-based since 2026-12-23)
 		String name;                // e.g. "H1"
 		Index<Time> grid;           // union of floored bucket starts over all symbols
 	};

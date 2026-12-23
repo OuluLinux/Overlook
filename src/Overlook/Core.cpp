@@ -388,7 +388,7 @@ int Core::LowestOpen(int period, int shift) {
 	return lowest_pos;
 }
 
-int Core::GetMinutePeriod() {
+int Core::GetSecondPeriod() {
 	return GetSystem().GetPeriod(tf_id);
 }
 

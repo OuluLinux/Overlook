@@ -122,6 +122,7 @@ file
 mainconfig
 	"" = "GUI MT OVERLOOK_APP",
 	"" = "GUI MT USEMALLOC OVERLOOK_APP",
-	"" = "GUI MT SECONDS OVERLOOK_APP",
 	"" = "GUI MT X11 OVERLOOK_APP";
+	// The old "GUI MT SECONDS" variant was removed 2026-12-23: seconds is now
+	// the single canonical period unit, so the flag/no-flag duality is gone.
 

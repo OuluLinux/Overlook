@@ -97,7 +97,10 @@ public:
 	const Vector<PriceTf>&	GetTickData() const {return pricetf;}
 	const Vector<int>&		GetSignals() const {return signals;}
 	const Symbol& GetSymbol(int i) const {return symbols[i];}
-	int GetTimeframe(int i) {return periodstr.GetKey(i);}
+	// MT-native timeframe value in MINUTES (MQL4 Period()-enum domain: the key
+	// of the name->minutes map). Unit is in the name since 2026-12-23 -- never
+	// guess seconds vs minutes; Overlook's engine side is seconds-only.
+	int GetTimeframeMinutes(int i) {return periodstr.GetKey(i);}
 	const Currency& GetCurrency(int i) const {return currencies[i];}
 	String GetTimeframeString(int i) {return periodstr[i];}
 	int GetTimeframeCount() {return periodstr.GetCount();}

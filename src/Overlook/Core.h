@@ -222,6 +222,7 @@ public:
 	ConstLabelSignal& GetLabelBuffer(int lbl, int buf) const {return labels[lbl].buffers[buf];}
 	LabelSignal& GetLabelBuffer(int lbl, int buf) {return labels[lbl].buffers[buf];}
 	const CoreIO& GetInput(int input, int sym, int tf) const;
+	// Index (position) into the System periods table -- NOT a duration.
 	int GetTimeframe() const {return tf_id;}
 	int GetTf() const {return tf_id;}
 	int GetSymbol() const {return sym_id;}
@@ -344,7 +345,7 @@ public:
 	bool IsCoreSeparateWindow() {return window_type == WINDOW_SEPARATE;}
 	bool HasMaximum() const {return has_maximum;}
 	bool HasMinimum() const {return has_minimum;}
-	int GetMinutePeriod();
+	int GetSecondPeriod(); // bar length in SECONDS (table is seconds-based since 2026-12-23)
 	int GetPeriod() const;
 	int GetVisibleCount() const {return outputs[0].visible;}
 	int GetFutureBars() const {return future_bars;}

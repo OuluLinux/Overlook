@@ -71,6 +71,8 @@ file
 	SubM1Rec.cpp,
 	ScratchStore.h,
 	ScratchStore.cpp,
+	IndCache.h,
+	IndCache.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

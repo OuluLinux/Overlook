@@ -3,6 +3,7 @@
 #include "L1WindowCache.h"   // storage-v2 P4: Enforce() forwards the L1 tier sweep
 #include "CacheV2.h"         // storage-v2 P3 #23: compressed-store sidecar index + decode
 #include "ScratchStore.h"    // storage-v2 P6 #31: Enforce() tail forwards the scratch sweep
+#include "IndCache.h"        // storage-v2 P7 #32: Enforce() tail forwards the indcache sweep
 
 // Wall-clock seconds for eviction cooldown stamps. This U++ fork has no
 // Time::Now(); plain C time() is portable and resolution-insensitive here
@@ -726,6 +727,11 @@ void CacheBudget::Enforce() {
 	// -- their harnesses drive ScratchStore::Sweep explicitly instead.
 	if (Config::scratch_mb > 0)
 		ScratchStore::Sweep((int64)Config::scratch_mb * 1024 * 1024);
+
+	// Storage-v2 P7 (#32, §8/D11): the indicator-validity manifest tree rides
+	// the same point; class-dominant sweep (automated yields to human first).
+	if (Config::indcache_mb > 0)
+		IndCache::Sweep((int64)Config::indcache_mb * 1024 * 1024);
 }
 
 }

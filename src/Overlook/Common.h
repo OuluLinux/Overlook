@@ -63,6 +63,12 @@ extern Upp::IniInt l1_cache_mb;
 // promotion API are the three structural guarantees behind that rule.
 extern Upp::IniInt scratch_mb;
 
+// Storage-v2 P7 (#32, §8/D11): byte cap (MB) on the indicator-validity MANIFEST
+// tree under tmp\indcache (see IndCache.h). Class-dominant LRU sweep from
+// CacheBudget::Enforce()'s tail; <= 0 disables sweeping. Value-tier capping
+// stays a wiring-increment decision (tmp/17-p7-worklog.md boundary honesty).
+extern Upp::IniInt indcache_mb;
+
 extern Upp::IniBool email_enable;
 extern Upp::IniString email_user;
 extern Upp::IniString email_pass;

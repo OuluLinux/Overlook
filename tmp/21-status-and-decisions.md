@@ -258,8 +258,11 @@ instead. Saved to project memory.
 
 **Nothing — all three former blockers were settled by Seppo on 2026-12-23:**
 1. **#23 purge**: "Delete old" ordered; zip corpus proven complete beforehand;
-   purge-rebuild `-import` is executing now (details in section 1). Remaining
-   micro-decision afterwards: whether to flip `compress_v2` ON for future runs.
+   purge-rebuild `-import` EXECUTED+VERIFIED 2026-12-23 (`CORECACHE PURGED
+   entries=1067`, `IMPORT FINISHED`; section 1 has the detail). compress_v2
+   micro-decision **SETTLED**: Seppo flipped it ON 2026-12-23 (runtime ini
+   `bin\tmp\overlook.ini` + code default both true). `-merge` P3 re-overlay
+   launched on the seconds-binary afterwards.
 2. **#29 period-unit semantics**: option (c) was chosen, then SUPERSEDED the
    same day — Seppo ordered the underlying unit changed to seconds
    (`GetSecondPeriod` everywhere, unit-explicit names for future MT4/MT5

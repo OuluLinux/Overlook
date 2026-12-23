@@ -164,6 +164,80 @@ Design candidates (decision deferred until the runtime-feed map lands):
 (c) dedicated sub-minute source core feeding filters with explicit column
     mapping (cleanest ownership, more plumbing).
 
+## Stage B SHIPPED -- -seedsubm1 materializer (committed 7f9879b)
+
+The Explore-agent feed map SETTLED the design choice by ruling out the
+redirect route's premise: **there is no runtime bar writer at all** --
+DataBridge.cpp is a deliberate stub ("resurrect nothing here", per the
+SubM1Rec.h banner), charts render ONLY cached rows seeded by -import/-merge/
+seeding passes, and nothing promotes subm1 data anywhere. So candidate (b)-
+shaped materialization is not just acceptable but the ONLY architecture that
+fits: an explicit headless pass writes standard-shape dirs, exactly like the
+P3 seeding path does for M1/aggregate TFs. Candidate (a) would have built a
+live-refresh mechanism the app fundamentally does not have.
+
+Implementation (`SeedSubm1Run` in HistoricalData.cpp, `-seedsubm1 [SYMBOL]`
+CLI token):
+- Enumerates bin\tmp\subm1\<venue>-<sym>-S<n> dirs (right-anchored name
+  parse; unparseable/multi-dash names refused by name).
+- Reads all six class-B columns through the REAL readers (ReadV2All when a
+  .idx sidecar exists, raw span otherwise); codec registry bootstrapped via
+  the writer-side factories first (lazy registration -- pure-reader passes
+  must call CreateBitmapVarintCodec/CreateHuffmanDeltaCodec or ByTag returns
+  null; cost one debug cycle to find).
+- Role translation onto the class-A contract [open low high vol time is_new]:
+  buf3 vol-slot <- tick_count (activity proxy; spread stays OUT per
+  D-P5-27-2), buf5 is_new <- filled-second flag (tick_count>0). Renderer
+  reads only 0/1/2/4 + derives close as next-row-open, so candles paint from
+  untouched columns.
+- Targets written RAW fixed-width f64 (CoreIO lazy page-in derives counts
+  from file size); core.bin = SeedWriteCoreBin template poke from the
+  symbol's healthy M1 dir; prov.bin re-emitted run-for-run verbatim + reload
+  audit. Whole-file writes documented fine <= ~10M rows/buffer.
+- Named refusals (D12): unknown symbol, multi-venue ambiguity for one
+  (sym,gran) pair (class-A slots carry NO venue dimension -- refuse ALL
+  copies rather than pick), missing M1 template, row-count mismatch, prov
+  load shortfall, write verify fail. Report trails tmp\seedsubm1-report.txt
+  (GUI-subsystem builds have no console; borrows this TU's ReportLn sink).
+- Dispatch sits AFTER LoaderWindow init (early dispatch resolved zero symbols
+  and refused everything -- same lesson as the diag harness placement) with
+  Deinit+ShutdownThreads teardown; CacheBudget disabled for the mode.
+
+### Verification (deployed entrypoint, cwd=bin)
+
+- Full sweep: stores_seen=8 seeded=1 refused=7.
+  - AUDUSD-S1 OK: 55,121 rows, v2-compressed source decoded, prov census
+    EMPTY=50803 S1_REAL_TICK=4318, nonmono=0, reload audited.
+  - EURUSD-S1 REFUSED "prov load failed/short": the store is actually the
+    -subm1bench FIXTURE corpus (SubM1Store.cpp writes bench data to exactly
+    ("weltrade","EURUSD",1); 150,000 rows = bench default) whose prov.bin
+    covers only 157 rows. Refusal is CORRECT behavior -- blank graph beats
+    poisoned rows. (Fixture stores under real broker names are a #27-harness
+    wart worth renaming later.)
+  - DERIVESRC/SYNTHUSD/EURUSD_LEG/AUDUSD... refused as unknown symbols -- 
+    honest: they are not in the broker symbol table (AUDUSD IS; it seeded).
+- **End-to-end money shot**: `-diag "AUDUSD,S1,..."` on the NEW binary --
+  bars=55121, buffers populated (first=0.64627 last=0.64952, time
+  1797638339..1797899271), paint rects=233, DONE. The S1 chart pipeline is
+  alive end to end: class-B store -> materializer -> corecache slot 0-5-14-*
+  -> CoreIO lazy page-in -> GraphCtrl candlestick paint.
+- Data-quality observation for #28 (NOT a bridge fault): the seed's prov says
+  50,803 of 55,121 seconds are PROV_EMPTY, and their value columns hold
+  zeros -- visible as autoscale drag (paint lo=-0.03 against a 0.646..0.650
+  price band). The bridge materializes the store faithfully and prov labels
+  every row; filtering EMPTY seconds at render time is a candidate follow-up
+  (ViewBoundary/render-layer decision, not silently dropped here).
+
+### Remaining Stage-B-adjacent work (queued, not blocking #29 closure)
+
+1. Recorder (#28 daemon tail) should keep prov aligned with value rows as it
+   grows stores (EURUSD fixture exposed a stale-prov shape); re-running
+   -seedsubm1 after any recorder flush refreshes the view (idempotent).
+2. Empty-second rendering policy (skip/draw/gap) belongs to the render-boundary
+   owner (#34 contract) -- surfaced here, decided there.
+3. Bench fixture rename (store dirs under fake broker symbols) to keep the
+   subm1 root free of look-alike real stores.
+
 ## Stage A runtime verification -- DONE on the deployed 17:28 binary
 
 Headless `-diag` runs from bin\ (cwd-sensitive -- corecache resolves against

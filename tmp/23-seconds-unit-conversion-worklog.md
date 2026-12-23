@@ -329,6 +329,52 @@ exact, off_h=-2 live venue stamps. The earlier "RPC warm-up takes several
 minutes" narrative in this worklog was actually this bug plus genuine brief
 warm-up at first-ever connect.
 
+## On-demand S-granularity derivation (Seppo-selected next increment) -- IMPLEMENTED d6a0098, BUILD-BLOCKED
+
+Directive 2026-12-23: derive from real tape, on-demand -- "when user selects
+S5 in graph, it's calculated then from S1". Implementation: System::CreateCore
+gains a sub-minute hook (< 60 s rows only); EnsureSubMinuteSlotForTf locates
+the symbol's ONE class-B S1 store (multi-venue = named refusal, D12), reads
+six columns + per-row prov through the real readers, and either materializes
+directly (S1) or folds via FoldS1Columns into the class-A slot (S5/S15/S30,
+bucket prov rule D-P5-29-2 verbatim). The stage-B sweep was refactored onto
+one shared emitter (SeedEmitTranslatedSlot) so both paths write through a
+single audited codepath. Freshness gate: per-process registry keyed on source
+rec_cursor + time-column size -- repeat selections skip the fold, daemon-tape
+growth invalidates on the next selection; restarts rebuild once (registry is
+memory-only by design; no sidecar files inside cache slots). One static mutex
+serializes registry + slot writes against concurrent CreateCore workers.
+Import mode is guarded out wholesale. Audit lands in tmp\s1ondemand.txt via
+the g_import_report borrow discipline. Headless exercise path identified for
+after-unblock: `-diag "EURUSD,S5,<out>"` drives CreateSingle -> the same hook.
+
+### TOOLCHAIN BLOCKER (external cause) -- all builds down until resolved
+
+C:\Users\sblo\upp was re-cloned to upstream master today between the 18:47
+successful build and ~21:50, wiping its UNTRACKED artifacts that the whole
+Windows build chain depends on: umk.exe AND the MSVS26x64.bm build method
+(uppbuilder's CollectMethods scans %USERPROFILE%\upp for *.bm). Neither is
+recoverable from git nor any backup found on this machine (searched upp tree,
+vcpkg, OuluBSD, recycle bin). Local reconstruction done:
+- umk.exe rebuilt with cl from mkumk_nolzma.cpp (upstream plugin/lzma now
+  needs external liblzma which no offline source provides; F103 entry stripped
+  + loud Panic stub lzma_stub.cpp; /bigobj; vcpkg libs; shell32 added).
+- MSVS26x64.bm reconstructed from the surviving Cuda reference .bm + VS18/SDK
+  paths; uppbuilder resolves it correctly (ConfigKey matches every historical
+  output byte-for-byte: MSVS26x64-Blitz-Gui-Msc-Mt-Overlook_App-Release-Win32).
+- BUT the new-master umk misbehaves on this host: manual invocation of the
+  exact uppbuilder command exits 0 with ZERO output and produces nothing;
+  spawned from uppbuilder it AVs (0xC0000005). Basic usage/bogus-package paths
+  respond fine, so the failure sits after method+package resolution. Likely
+  an IdeContext/config-tree assumption in current upstream that the old
+  prebuilt binary did not have here.
+UNBLOCK OPTIONS: (a) restore the original umk.exe/.bm from wherever the old
+environment came from (networked machine / install media / backup); (b) pin
+the clone to a revision whose umk behaves as the old one did and rebuild
+(that tree also vendors lzma); (c) authorize deeper debugging of new-master
+umk under dbg.exe. Daemon recording is UNAFFECTED throughout (runs the 18:47
+binary; passes 197-206 verified mid-blocker, capture 29.5 MB growing).
+
 ### Remaining before "always-on" is fully hardened
 
 - Boot persistence (scheduled task / startup shortcut) -- process dies with

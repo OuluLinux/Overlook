@@ -5,6 +5,7 @@
 #include "CacheV2.h"         // storage-v2 P3 #23: -v2rt round-trip verification
 #include "SubM1Store.h"      // storage-v2 P5 #27: -subm1bench class-B store verification
 #include "SubM1Rec.h"        // storage-v2 P5 #28: -s1rec recorder fold/persist
+#include "ScratchStore.h"    // storage-v2 P6 #30/#31: -winpolicy / -scratchbench verification
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -31,6 +32,7 @@ INI_STRING(server_title, "Unnamed server", "Server title");
 INI_INT(mem_budget_mb, 1024, "Hard cap (MB) on resident runtime cache memory in interactive sessions; 0 or less = unlimited");
 INI_BOOL(compress_v2, false, "Storage-v2 P3: write compressed value columns on -import (OFF until reader-side support lands -- tasks 23/24)");
 INI_INT(l1_cache_mb, 256, "Storage-v2 P4: budget cap (MB) on the L1 converted-window cache; 0 or less = no L1 enforcement");
+INI_INT(scratch_mb, 512, "Storage-v2 P6 #31: byte cap (MB) on disk-backed f64 scratch under tmp\\scratch; LRU-swept, never permanent residence; 0 or less disables sweeping");
 
 INI_BOOL(email_enable, false, "Enable email autochartist events");
 INI_STRING(email_user, "", "Email username");
@@ -886,6 +888,10 @@ GUI_APP_MAIN {
 	Vector<String> s1rec_tokens;   // [synth [secs] | replay <file>] tokens
 	bool s1derivemode = false;     // -s1derive S5/S15/S30 derivation verification (P5 #29)
 	Vector<String> s1derive_tokens; // optional [seconds] token
+	bool winpolicymode = false;    // -winpolicy eviction-ordering policy goldens (P6 #30)
+	Vector<String> winpolicy_tokens; // optional tokens (accepted, currently unused)
+	bool scratchbenchmode = false; // -scratchbench disk-backed scratch store verification (P6 #31)
+	Vector<String> scratchbench_tokens; // optional tokens (accepted, currently unused)
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -957,6 +963,18 @@ GUI_APP_MAIN {
 			s1derivemode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				s1derive_tokens.Add(args[j]);
+		}
+		// -winpolicy optional tokens, same collection pattern (unused for now)
+		if (args[i] == "-winpolicy") {
+			winpolicymode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				winpolicy_tokens.Add(args[j]);
+		}
+		// -scratchbench optional tokens, same collection pattern (unused for now)
+		if (args[i] == "-scratchbench") {
+			scratchbenchmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				scratchbench_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -1064,6 +1082,19 @@ GUI_APP_MAIN {
 	// Storage-v2 P5 task #29: derived-granularity verification harness.
 	if (s1derivemode) {
 		S1DeriveRun(s1derive_tokens);
+		return;
+	}
+
+	// Storage-v2 P6 task #30: eviction-ordering policy goldens -- pure
+	// computation over CacheBudget::RankEvictOrder, head-right-away slot.
+	if (winpolicymode) {
+		WinPolicyRun(winpolicy_tokens);
+		return;
+	}
+
+	// Storage-v2 P6 task #31: disk-backed f64 scratch store verification.
+	if (scratchbenchmode) {
+		ScratchBenchRun(scratchbench_tokens);
 		return;
 	}
 

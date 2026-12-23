@@ -69,6 +69,8 @@ file
 	SubM1Store.cpp,
 	SubM1Rec.h,
 	SubM1Rec.cpp,
+	ScratchStore.h,
+	ScratchStore.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

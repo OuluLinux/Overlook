@@ -2,6 +2,7 @@
 #include <time.h>
 #include "L1WindowCache.h"   // storage-v2 P4: Enforce() forwards the L1 tier sweep
 #include "CacheV2.h"         // storage-v2 P3 #23: compressed-store sidecar index + decode
+#include "ScratchStore.h"    // storage-v2 P6 #31: Enforce() tail forwards the scratch sweep
 
 // Wall-clock seconds for eviction cooldown stamps. This U++ fork has no
 // Time::Now(); plain C time() is portable and resolution-insensitive here
@@ -504,12 +505,71 @@ void CacheBudget::Acquire(Core* core) {
 		e.core = core;
 		e.refs = 1;
 		e.last_seq = ++seq;
+		entries.Add(e);   // priority defaults to the reserved chart band
+	}
+	int n = entries.GetCount();
+	int prio = kEvictChartPriority;
+	for(int i = 0; i < entries.GetCount(); i++)
+		if (entries[i].core == core) { prio = entries[i].priority; break; }
+	lock.Leave();
+	// Audit by core identity rather than raw address (stable across runs):
+	ReleaseLog("MEMDBG acquire sym=" + IntStr(core->GetSymbol()) + " tf=" + IntStr(core->GetTf()) + " factory=" + IntStr(core->GetFactory()) + " prio=" + IntStr(prio) + " entries=" + IntStr(n));
+}
+
+// Storage-v2 P6 (#30, §7): task-scoped loads stamp their DECLARED priority so
+// eviction victims are chosen by band first, LRU second. The incoming value is
+// clamped into the task band -- automation can never reach the reserved chart
+// band through this overload. Re-acquiring an already-tracked core NEVER
+// downgrades its band (max wins): a chart holding a core keeps top priority
+// even if a science task also touches it.
+void CacheBudget::Acquire(Core* core, int priority) {
+	if (!core)
+		return;
+	priority = ClampTaskPriority(priority);
+	lock.Enter();
+	bool fresh = true;
+	for(int i = 0; i < entries.GetCount(); i++) {
+		if (entries[i].core == core) {
+			entries[i].refs++;
+			if (priority > entries[i].priority)
+				entries[i].priority = priority;   // upgrade-only; downgrade refused
+			fresh = false;
+			break;
+		}
+	}
+	if (fresh) {
+		Entry e;
+		e.core = core;
+		e.refs = 1;
+		e.last_seq = ++seq;
+		e.priority = priority;
 		entries.Add(e);
 	}
 	int n = entries.GetCount();
+	int prio = priority;
+	for(int i = 0; i < entries.GetCount(); i++)
+		if (entries[i].core == core) { prio = entries[i].priority; break; }
 	lock.Leave();
-	// Audit by core identity rather than raw address (stable across runs):
-	ReleaseLog("MEMDBG acquire sym=" + IntStr(core->GetSymbol()) + " tf=" + IntStr(core->GetTf()) + " factory=" + IntStr(core->GetFactory()) + " entries=" + IntStr(n));
+	ReleaseLog("MEMDBG acquire-task sym=" + IntStr(core->GetSymbol()) + " tf=" + IntStr(core->GetTf()) + " factory=" + IntStr(core->GetFactory()) + " prio=" + IntStr(prio) + " entries=" + IntStr(n));
+}
+
+// Pure victim-ordering policy (P6 #30): evict-first order -- lowest priority
+// first, equal priorities oldest idle-stamp first. Selection sort on purpose:
+// the registry holds chart-scale counts, not thousands (same rationale as the
+// pre-P6 inline sort this replaced). NO Core dereference here -- guards live
+// in Enforce's decision loop, so tests exercise the exact production ordering.
+void CacheBudget::RankEvictOrder(const Vector<EvictOrderView>& views, Array<int>& out_order) {
+	out_order.Clear();
+	for (int i = 0; i < views.GetCount(); i++)
+		out_order.Add(i);
+	for (int a = 0; a < out_order.GetCount(); a++)
+		for (int b = a + 1; b < out_order.GetCount(); b++) {
+			const EvictOrderView& x = views[out_order[a]];
+			const EvictOrderView& y = views[out_order[b]];
+			if (y.priority < x.priority ||
+				(y.priority == x.priority && y.last_seq < x.last_seq))
+				Swap(out_order[a], out_order[b]);
+		}
 }
 
 void CacheBudget::Release(Core* core) {
@@ -599,26 +659,33 @@ void CacheBudget::Enforce() {
 	bool did_evict = false;
 
 	if (resident_bytes > budget) {
-		// Candidate list: tracked cores with zero acquiring refs, ordered by the
-		// monotonic stamp recorded when they became idle (LRU). Selection sort is
-		// fine -- the registry holds chart-scale counts, not thousands.
-		Array<int> victims;
+		// Candidate list: tracked cores with zero acquiring refs. Ordering (P6
+		// #30): declared-priority band FIRST (lowest priority evicted first),
+		// ties fall back to the monotonic idle stamp (LRU) -- both keys handed
+		// to the pure RankEvictOrder policy, which tests exercise directly.
+		// The guard set below still filters at DECISION time: priority never
+		// rescues a busy/dirty/cooled-down core.
+		Array<int> view_entry;                 // view position -> entry index
+		Vector<EvictOrderView> views;          // parallel ordering keys
 		for(int i = 0; i < entries.GetCount(); i++)
-			if (entries[i].refs == 0)
-				victims.Add(i);
-		for(int a = 0; a < victims.GetCount(); a++)
-			for(int b = a + 1; b < victims.GetCount(); b++)
-				if (entries[victims[b]].last_seq < entries[victims[a]].last_seq)
-					Swap(victims[a], victims[b]);
+			if (entries[i].refs == 0) {
+				EvictOrderView v;
+				v.priority = entries[i].priority;
+				v.last_seq = entries[i].last_seq;
+				views.Add(v);
+				view_entry.Add(i);
+			}
+		Array<int> ranked;                     // view indices, evict-first order
+		RankEvictOrder(views, ranked);
 
 		// Over-cap but zero released-idle candidates: every tracked core is
 		// actively held (refs > 0), so the whitelist design forbids reclaiming
 		// anything. Make that state explicit instead of silent (TEMP debug).
-		if (victims.IsEmpty() && sweeps % 50 == 0)
+		if (views.IsEmpty() && sweeps % 50 == 0)
 			ReleaseLog("MEMDBG overcap-no-candidate resident=" + IntStr64(resident_bytes) + " budget_mb=" + IntStr(mb) + " entries=" + IntStr(entries.GetCount()));
 
-		for(int k = 0; k < victims.GetCount() && resident_bytes > budget; k++) {
-			Core& core = *entries[victims[k]].core;
+		for(int k = 0; k < ranked.GetCount() && resident_bytes > budget; k++) {
+			Core& core = *entries[view_entry[ranked[k]]].core;
 			// Guards at decision time: job pass in flight -> defer (the pass will
 			// ensure-load whatever it touches anyway); dirty/unreloadable buffers
 			// -> defer so unsaved data can never be dropped by a sweep.
@@ -627,13 +694,14 @@ void CacheBudget::Enforce() {
 			int64 freed = CoreResidentBytes(core);
 			if (freed <= 0)
 				continue;
+			int prio = entries[view_entry[ranked[k]]].priority;
 			Vector<Buffer*> bufs;
 			CollectBuffers(core, bufs);
 			for(int i = 0; i < bufs.GetCount(); i++)
 				bufs[i]->ReleaseForEviction();
 			NoteEvicted(freed);
 			did_evict = true;
-			ReleaseLog("MEMDBG evict sym=" + IntStr(core.GetSymbol()) + " tf=" + IntStr(core.GetTf()) + " factory=" + IntStr(core.GetFactory()) + " freed_bytes=" + IntStr64(freed) + " resident_now=" + IntStr64(resident_bytes) + " budget_mb=" + IntStr(mb));
+			ReleaseLog("MEMDBG evict sym=" + IntStr(core.GetSymbol()) + " tf=" + IntStr(core.GetTf()) + " factory=" + IntStr(core.GetFactory()) + " prio=" + IntStr(prio) + " freed_bytes=" + IntStr64(freed) + " resident_now=" + IntStr64(resident_bytes) + " budget_mb=" + IntStr(mb));
 		}
 	}
 
@@ -652,6 +720,12 @@ void CacheBudget::Enforce() {
 	// the two tiers share no objects, so nesting would only risk lock inversions.
 	if (Config::l1_cache_mb > 0)
 		L1WindowCache::Get().Enforce((int64)Config::l1_cache_mb * 1024 * 1024);
+
+	// Storage-v2 P6 (#31, §7): the disk-backed f64 scratch tier rides this same
+	// enforcement point (one tiering brain). CLI modes disable the manager above
+	// -- their harnesses drive ScratchStore::Sweep explicitly instead.
+	if (Config::scratch_mb > 0)
+		ScratchStore::Sweep((int64)Config::scratch_mb * 1024 * 1024);
 }
 
 }

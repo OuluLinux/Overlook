@@ -56,6 +56,13 @@ extern Upp::IniBool compress_v2;
 // enforcement only (L2 residency budget is mem_budget_mb -- independent knobs).
 extern Upp::IniInt l1_cache_mb;
 
+// Storage-v2 P6 (#31, §7): total byte cap (MB) on the disk-backed f64 SCRATCH
+// store under tmp\scratch (see ScratchStore.h). LRU-swept from
+// CacheBudget::Enforce()'s tail beside the L1 forward; <= 0 disables sweeping.
+// Scratch NEVER becomes permanent residence -- location-bounded + capped + no
+// promotion API are the three structural guarantees behind that rule.
+extern Upp::IniInt scratch_mb;
+
 extern Upp::IniBool email_enable;
 extern Upp::IniString email_user;
 extern Upp::IniString email_pass;
@@ -767,10 +774,20 @@ class CoreItem;
 class CacheBudget {
 	Mutex lock;
 
+	// Storage-v2 P6 (#30, §7): eviction-priority bands. Visible charts hold the
+	// reserved top band (whitelist Acquire default); task-declared priorities
+	// clamp into [kEvictTaskPrioMin..kEvictTaskPrioMax] so automation can never
+	// reach the chart band. Higher number = harder to evict; equal priorities
+	// fall back to LRU (oldest idle stamp first). Priority orders victims ONLY
+	// AFTER the guard set (refs==0 / !IsBusy / dirty / cooldown) has filtered --
+	// it never rescues a busy or dirty core.
+	enum { kEvictChartPriority = 100, kEvictTaskPrioMin = 0, kEvictTaskPrioMax = 99 };
+
 	struct Entry {
 		Core* core = NULL;   // kept alive by System::data; never dereferenced once released away
 		int refs = 0;        // acquiring components; > 0 => ineligible for eviction
 		int64 last_seq = 0;  // monotonic stamp recorded when refs hit 0 (candidate ordering)
+		int priority = kEvictChartPriority;  // P6 #30: eviction hardness; chart band by default
 	};
 	Vector<Entry> entries;
 	int64 seq = 0;             // monotonic event counter (no wall-clock dependency)
@@ -784,12 +801,31 @@ class CacheBudget {
 	static bool CoreEvictable(Core& core);
 
 public:
+	// Pure band clamp for task-declared priorities (§7): confined to the task
+	// band; the reserved chart priority is unreachable from declarations BY
+	// CONSTRUCTION (harness-proven in -winpolicy goldens).
+	static int ClampTaskPriority(int p) {
+		return p < kEvictTaskPrioMin ? kEvictTaskPrioMin : (p > kEvictTaskPrioMax ? kEvictTaskPrioMax : p);
+	}
+
+	// Storage-v2 P6 (#30): pure victim-ordering policy -- no Core dereference,
+	// harness-testable. out_order receives view indices in EVICT-FIRST order:
+	// lowest priority first, ties broken oldest-stamp-first. Guard filtering
+	// happens BEFORE ranking in both production (Enforce builds the candidate
+	// list from refs==0 entries) and tests (candidate-list construction).
+	struct EvictOrderView {
+		int     priority;
+		int64 last_seq;
+	};
+	static void RankEvictOrder(const Vector<EvictOrderView>& views, Array<int>& out_order);
+
 	static CacheBudget& Get();
 
 	void SetEnabled(bool on) {enabled = on;}
 	bool IsEnabled() const {return enabled;}
 
-	void Acquire(Core* core);  // register / increment the owning-component ref count
+	void Acquire(Core* core);               // whitelist default: reserved chart band
+	void Acquire(Core* core, int priority); // P6 #30: task-scoped load stamps declared priority
 	void Release(Core* core);  // decrement; hitting zero makes the core an LRU eviction candidate
 
 	void Enforce();            // sweep between job passes; called from System::ProcessJobs

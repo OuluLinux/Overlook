@@ -138,7 +138,7 @@ class CoreIO : public ValueRegister, public Pte<CoreIO> {
 protected:
 	friend class System;
 	friend class Buffer;
-	friend class Job;
+	friend struct Job;       // matches the declaration site (System.h) -- silences C4099
 	friend class CacheBudget; // runtime memory streaming: sweeps walk outputs/buffers/subcores
 	
 	typedef Ptr<CoreIO> CoreIOPtr;

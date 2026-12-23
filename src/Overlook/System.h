@@ -116,6 +116,19 @@ struct Job {
 	One<JobCtrl> ctrl;
 	TimeStop ts;
 	bool allow_processing = false;
+
+	// Storage-v2 P6 (#30, §7): task-declared windowing mode + eviction priority.
+	// Written at DECLARATION time only -- Job objects are read cross-thread while
+	// ProcessJob runs them, so there is deliberately no late-mutation path. NOT
+	// part of Serialize(): persisted core.bin layouts stay untouched by this pair.
+	// The priority int here is a raw declaration; band clamping lives in
+	// CacheBudget::ClampTaskPriority (single policy chokepoint, stamped when a
+	// task-scoped load Acquires its cores).
+	enum WindowMode { WM_PARALLEL, WM_SEQUENTIAL, WM_SEMI_PARALLEL };
+	WindowMode window_mode = WM_PARALLEL;  // default = status quo, least surprise
+	int        task_priority = 0;          // interpreted by CacheBudget on acquire
+	Job& SetWindowMode(WindowMode m)    {window_mode = m; return *this;}
+	Job& SetTaskPriority(int p)         {task_priority = p; return *this;}
 };
 
 struct JobThread : Moveable<JobThread> {

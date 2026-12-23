@@ -2933,6 +2933,11 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			         + " conflicts=" + IntStr((int)conflicts)
 			         + " missed_before_timeline=" + IntStr((int)missed_early)
 			         + " missed_after_timeline=" + IntStr((int)missed_late));
+			// Task #24: FIRST LIVE RUN (2026-12-23) caught the omission --
+			// every field was wired but this flag never got set, so fully
+			// merged symbols rendered merged=no. Set HERE: past every named
+			// refusal above, march completed, prov outcome recorded either way.
+			sec.merged = true;
 			merged++;
 			patches_total += (int)patched;
 

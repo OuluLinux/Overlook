@@ -141,3 +141,31 @@ tmp/build-rel.bat; clean.
 Task #24 DONE 2026-12-23. First FULL merged-output receipt materializes on the
 next real -merge run (wiring reviewable line-by-line above); all field plumbing
 is exercised by goldens + the live abort-path emission proof.
+
+### Addendum: first LIVE merged receipt + one caught defect (2026-12-23)
+
+Seppo ordered the real `-merge` against the live Weltrade-Demo history dir
+(119 M1 candidates scanned; run log bin\tmp\merge-run-2026-12-23.log). Result:
+merged_syms=2 skipped=117 patches=190 tf_rebuilt=16 -- identical outcome shape
+to the 2026-12-21 run (EURUSD accepted=84/conflicts=64915/missed_after=29836;
+USDJPY accepted=106/conflicts=47180/missed_after=10268; offset_s=-25200 both;
+every prov.bin reload OK across M1 + all 8 TFs per symbol). The other 117
+candidates (stocks, energies, _i recent-months series) all refused PROBE WEAK
+by name with zero writes -- exactly the doctrine working at scale, and the
+receipt renders every one of those named refusals inline (51,925 bytes, 119
+sections, single aggregated SKIP line count=117).
+
+**DEFECT CAUGHT BY THE FIRST LIVE RUN**: fully merged symbols rendered
+`M1 merged=no`. Root cause: the wiring set every receipt FIELD but never set
+`sec.merged = true` -- the golden harnesses test the renderer, not the
+production flag-setting, so only a live run could surface it. Fixed by setting
+the flag at the MERGED report site (past every named refusal, march completed,
+prov outcome recorded either way); receipt regenerated on a second run
+(merge-run-2026-12-23b.log -- re-patch is idempotent: rows already carry
+SERVER_REAL_M1, identical values rewritten, restamps agree).
+
+Receipt semantics note for readers of the gap numbers: the huge top-gap values
+(e.g. EURUSD max 6,191,340 missing minutes) are HONEST post-merge payload
+shape -- the accepted server bars land sparsely inside the 2014-2015 deep-
+history span (span first=1419414480 last=1434018120), so consecutive landed
+bars sit years apart. The census describes what IS there, not a defect.

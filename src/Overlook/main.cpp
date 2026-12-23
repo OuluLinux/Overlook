@@ -4,6 +4,7 @@
 #include "L1WindowCache.h"   // storage-v2 P4: -l1bench headless verification
 #include "CacheV2.h"         // storage-v2 P3 #23: -v2rt round-trip verification
 #include "SubM1Store.h"      // storage-v2 P5 #27: -subm1bench class-B store verification
+#include "SubM1Rec.h"        // storage-v2 P5 #28: -s1rec recorder fold/persist
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -881,6 +882,8 @@ GUI_APP_MAIN {
 	Vector<String> l1wire_tokens;  // optional [rows] token after -l1wire
 	bool subm1benchmode = false;   // -subm1bench class-B store verification (P5 #27)
 	Vector<String> subm1bench_tokens; // optional [rows] token after -subm1bench
+	bool s1recmode = false;        // -s1rec S1 recorder fold/persist (P5 #28)
+	Vector<String> s1rec_tokens;   // [synth [secs] | replay <file>] tokens
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -939,6 +942,13 @@ GUI_APP_MAIN {
 			subm1benchmode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				subm1bench_tokens.Add(args[j]);
+		}
+		// -s1rec tokens: mode word + operands ("replay path" / "synth secs"),
+		// collected greedily -- this is the one CLI whose tokens are positional.
+		if (args[i] == "-s1rec") {
+			s1recmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				s1rec_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -1034,6 +1044,12 @@ GUI_APP_MAIN {
 	// Storage-v2 P5 task #27: class-B sub-M1 store verification harness.
 	if (subm1benchmode) {
 		SubM1BenchRun(subm1bench_tokens);
+		return;
+	}
+
+	// Storage-v2 P5 task #28: S1 recorder fold/persist entry.
+	if (s1recmode) {
+		S1RecorderRun(s1rec_tokens);
 		return;
 	}
 

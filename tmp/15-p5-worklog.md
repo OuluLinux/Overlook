@@ -132,3 +132,53 @@ time-free unless callers embed times (HstFmtT ISO formatter precedent Historical
 **Boundary honesty:** #27 ships FORMAT + CONTRACT + PROVENANCE + STAMPS only. No tick
 folding, no daemon, no derived granularities yet (#28/#29). The store is exercised
 through the same writer/readers production uses, so #28 can start feeding it immediately.
+
+### Task #28 — S1 recorder fold/persist (2026-12-23) — DONE (headless core; live-daemon tail = follow-up)
+
+**Shipped: SubM1Rec.{h,cpp}** (upp-registered; -s1rec CLI mode):
+- **Pure fold layer** `FoldTickSourceFeed(quotes -> second-aligned S1BucketRow[])` — zero
+  IO; gap-free by construction (interior quiet seconds emit has_data=false rows marked
+  PROV_EMPTY, payload zeroed, tick_count 0 — NEVER interpolated, D5); ordering asserted;
+  non-positive spreads held out per issue-#2 bad-tick rule; open=first ask, l/h=min/max of
+  asks, sprd=last positive spread in the second.
+- **SynthQuoteGen**: deterministic LCG tape (fixed seed ⇒ forever comparable), exercises
+  thin hours + multi-tick folds at integer-tick/1e5 precision.
+- **S1DayCrossings(prev, cur, offset_hours)**: venue-local midnight scan on the grid
+  (t+off)%86400==0, INCLUSIVE at prev_epoch (resume landing exactly on a boundary still
+  stamps — duplicated stamp cheaper than missed rollover). Stamps append into daystamp.bin
+  across restarts.
+- **-s1rec synth [secs]**: generate → fold → persist through the REAL class-B stack
+  (SubM1DirOf + CacheRowWriter compressed + Prov::Writer mixed census + ReadV2All read-back
+  exactness). **`-s1rec replay <askbid.bin>`**: parses REAL feed records (i32 epoch |
+  char[6] sym | f64 ask | f64 bid — DataBridgeCommon layout), first-symbol scope documented,
+  **batches** quotes into ≤1h windows and accumulates to one persist (writer truncates per
+  Open, so batches cannot persist separately), 30-day ceiling named refusal.
+- Cursor/idempotence design note recorded in header: CacheRowWriter TRUNCATES on Open ⇒
+  resume re-folds whole-file; cursor gates NEW-record accounting, not the write span.
+
+**Build/harness trail (4 failures, all fixed):**
+1. S1_CHECK macro scoped inside S1PersistStore but used by caller → lifted to file scope.
+2. Day-crossing FAILURES were FIXTURE bugs, not code: anchor 1735718400 assumed midnight,
+   actually 08:00Z (1735689600 == 20089*86400 verified). Rewrote checks on verified grid
+   math + added boundary-inclusive regression checks. Two-way-verification rule honored:
+   reverse-derived the grid before touching the function.
+3. First real replay run correctly REFUSED (>1h guard) — replaced refusal with batching
+   after the multi-day stress run proved accumulation was the right shape.
+4. Vector::Mid does NOT exist in this fork (new API gotcha — build error C2039); batch
+   slices built element-wise. (Also cleaned two lines I slopped into one edit.)
+
+**Verification matrix (release build, bin\):**
+| run | result |
+|---|---|
+| -s1rec synth 8640 | 16/16 PASS (rows=8640 thin=1568; prov EMPTY=1568 S1_REAL_TICK=7072) |
+| -s1rec synth 300000 | 17/17 PASS (days+=4 crossing stamps; ~3.5 days span) |
+| -s1rec replay tmp\askbid.bin | **10/10 PASS on the REAL AUDUSD feed**: 9283 quotes → 55121-second store, days+=4, prov EMPTY=50803 S1_REAL_TICK=4318 (changed-quotes-only capture ⇒ genuinely sparse; every quiet second MARKED, none invented) |
+| -subm1bench | 32/32 PASS (regression-clean) |
+
+**Boundary honesty:** this is the headless CORE — pure fold + persistence + verification.
+The always-on DAEMON LOOP (tail askbid.bin over port+100 continuously alongside GUI dev,
+venue-offset injection from MetaTrader::time_offset, cursor file "rec_cursor", multi-symbol
+routing, sim-cap enforcement on backfill writes) is the remaining #28 increment; it needs
+the live bridge wired, which rides the RPC seams documented in the kickoff exploration.
+Real S1 collection therefore starts accruing once the daemon loop lands and a terminal
+runs; format/provenance guarantees are already production-shape.

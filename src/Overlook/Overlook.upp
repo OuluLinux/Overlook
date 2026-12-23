@@ -67,6 +67,8 @@ file
 	CacheV2.cpp,
 	SubM1Store.h,
 	SubM1Store.cpp,
+	SubM1Rec.h,
+	SubM1Rec.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

@@ -170,7 +170,7 @@ public:
 	static bool FilterFunction(void* basesystem, bool match_tf, int in_sym, int in_tf, int out_sym, int out_tf) {
 		System& sys = GetSystem();
 		
-		if (in_tf >= PHASETF) {
+		if (sys.IsPhaseTf(in_tf)) {
 			if (match_tf)
 				return out_tf == 0;
 			return in_sym == out_sym;

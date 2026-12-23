@@ -23,6 +23,11 @@
 
 #define REFRESH_FROM_FASTER 1
 
+// First D1.N phase-pseudo-TF index under an 8-TF broker table (broker TFs
+// 0..7, H12 at 8). Guards test phases by NAME via System::IsPhaseTf since
+// 2026-12-23 (mgr #29 phase 2) -- appended real TFs (S1..S30) sit above the
+// phase rows and must never be read as phases; this constant remains only
+// for the phase-number arithmetic in DataBridgeCommon::SyncData.
 #define PHASETF 9
 
 namespace Config {

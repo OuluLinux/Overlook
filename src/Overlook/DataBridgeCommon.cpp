@@ -158,6 +158,12 @@ void DataBridgeCommon::DownloadRemoteData() {
 }
 
 int DataBridgeCommon::DownloadHistory(int sym, int tf, bool force) {
+	// tfs holds BROKER-native TF values only. Overlook-added rows (H12, D1.N
+	// phases, S1..S30) have no direct terminal-history request -- the terminal
+	// cannot serve sub-minute at all, and H12 is derived locally. Bail out
+	// instead of indexing tfs out of bounds.
+	if (tf >= tfs.GetCount())
+		return 0;
 	const Vector<Symbol>& symbols = GetMetaTrader().GetSymbols();
 	return DownloadHistory(symbols[sym], tfs[tf], force);
 }
@@ -511,6 +517,12 @@ void DataBridgeCommon::RefreshTimeBuffers() {
 		int shift = time_buf.GetCount() - 1;
 		int tf_secs = sys.GetPeriod(i);
 
+		// Sub-minute rows are NOT terminal-syncable (MT4 serves none) and their
+		// series are owned by the class-B subm1 store/recorder (#28/#29) -- an
+		// epoch-to-now 1-second grid march would only burn RAM on empty filler.
+		if (tf_secs < 60)
+			continue;
+
 		while (time < now) {
 
 			time += tf_secs; // periods table is seconds-based (2026-12-23)
@@ -550,7 +562,7 @@ bool DataBridgeCommon::SyncData(int tf, int64 time, int& shift) {
 		return false;
 	
 	int tf_secs = sys.GetPeriod(tf);
-	bool is_phase = tf >= PHASETF;
+	bool is_phase = sys.IsPhaseTf(tf); // name-based: appended S rows are real TFs, not phases
 	int phase = tf - PHASETF;
 	
 	Buffer& time_buf = time_bufs[tf];

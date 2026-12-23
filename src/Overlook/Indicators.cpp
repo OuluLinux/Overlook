@@ -4703,7 +4703,7 @@ void PeriodicalChange::Init() {
 	int count = 0;
 
 	split_type = 0;
-	if (GetTf() >= PHASETF)		{count = 7; split_type = 1;}
+	if (GetSystem().IsPhaseTf(GetTf()))		{count = 7; split_type = 1;}
 	else if (tfsecs >= w1)		{count = 4;	split_type = 2;}
 	else if (tfsecs >= 24 * 3600)	{count = 7; split_type = 1;}
 	else						{count = 7 * 24 * 3600 / tfsecs; split_type = 0;}
@@ -5004,7 +5004,7 @@ void VolatilitySlots::Init() {
 	else
 		slot_count = 1;
 	
-	if (GetTf() >= PHASETF) {slot_count = 7;}
+	if (GetSystem().IsPhaseTf(GetTf())) {slot_count = 7;}
 	
 	stats.SetCount(slot_count);
 }
@@ -5028,7 +5028,7 @@ void VolatilitySlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i-1);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
+			if (!GetSystem().IsPhaseTf(GetTf()))	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			
 			double cur  = open_buf.Get(i);
@@ -5046,7 +5046,7 @@ void VolatilitySlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
+			if (!GetSystem().IsPhaseTf(GetTf()))	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			if (slot_id >= 0 && slot_id < stats.GetCount()) {
 				slot_id = (slot_id + shift) % stats.GetCount();
@@ -5094,7 +5094,7 @@ void VolumeSlots::Init() {
 	else
 		slot_count = 1;
 	
-	if (GetTf() >= PHASETF) {slot_count = 7;}
+	if (GetSystem().IsPhaseTf(GetTf())) {slot_count = 7;}
 	
 	stats.SetCount(slot_count);
 }
@@ -5118,7 +5118,7 @@ void VolumeSlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i-1);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
+			if (!GetSystem().IsPhaseTf(GetTf()))	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			
 			double vol  = vol_buf.Get(i-1);
@@ -5136,7 +5136,7 @@ void VolumeSlots::Start() {
 			Time t = Time(1970,1,1) + time_buf.Get(i);
 			int wday = DayOfWeek(t);
 			int slot_id;
-			if (GetTf() < PHASETF)	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
+			if (!GetSystem().IsPhaseTf(GetTf()))	slot_id = ((wday - 1) * 24 * 3600 + t.hour * 3600 + t.minute * 60 + t.second) / tf_secs;
 			else slot_id = wday - 1;
 			if (slot_id >= 0 && slot_id < stats.GetCount()) {
 				slot_id = (slot_id + shift) % stats.GetCount();
@@ -5858,7 +5858,7 @@ void Anomaly::Init() {
 	int count = 0;
 
 	split_type = 0;
-	if (GetTf() >= PHASETF)		{count = 7; split_type = 1;}
+	if (GetSystem().IsPhaseTf(GetTf()))		{count = 7; split_type = 1;}
 	else if (tfsecs >= w1)		{count = 4;	split_type = 2;}
 	else if (tfsecs >= 24 * 3600)	{count = 7; split_type = 1;}
 	else						{count = 7 * 24 * 3600 / tfsecs; split_type = 0;}

@@ -397,6 +397,11 @@ public:
 	
 	String	GetSymbol(int i) const					{return symbols[i];}
 	String	GetPeriodString(int i) const			{return period_strings[i];}
+	// Name-based phase test (2026-12-23, mgr #29 phase 2): phase pseudo-TFs are
+	// the "D1.N" rows Overlook appends. Matching by NAME instead of index >=
+	// PHASETF keeps appended real TFs (S1..S30) from being mistaken for phases
+	// and tolerates broker tables with a different TF count than 8.
+	bool	IsPhaseTf(int i) const					{ return GetPeriodString(i).Left(3) == "D1."; }
 	int		GetFactoryCount() const					{return GetRegs().GetCount();}
 	int		GetBrokerSymbolCount() const			{return symbols.GetCount();}
 	int		GetTotalSymbolCount() const				{return symbols.GetCount();}

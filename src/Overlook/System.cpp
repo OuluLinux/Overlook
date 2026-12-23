@@ -166,6 +166,13 @@ void System::FirstStart() {
 		AddPeriod("D1", 86400);
 		AddPeriod("W1", 604800);
 		AddPeriod("MN1", 2592000);
+		// Mirror of the live table's sub-minute rows (appended last there too).
+		// This fallback table already diverges from the live layout (no H12/
+		// D1.N rows) -- pre-existing divergence; S placement stays consistent.
+		AddPeriod("S1", 1);
+		AddPeriod("S5", 5);
+		AddPeriod("S15", 15);
+		AddPeriod("S30", 30);
 		return;
 	}
 	String pair1[4], pair2[4];
@@ -296,6 +303,15 @@ void System::FirstStart() {
 		AddPeriod("H12", 12*60);
 		for(int i = 0; i < 5; i++)
 			AddPeriod("D1." + IntStr(i+2), 60);
+		// Sub-minute rows APPENDED last (mgr #29 phase 2, 2026-12-23): existing
+		// cache dirs key off the tf INDEX, so appending keeps every current
+		// index -- and every existing corecache -- valid. Values are SECONDS
+		// like the rest of the table. Phase guards use System::IsPhaseTf (name
+		// based) precisely so these high indices are never read as D1.N phases.
+		AddPeriod("S1", 1);
+		AddPeriod("S5", 5);
+		AddPeriod("S15", 15);
+		AddPeriod("S30", 30);
 		
 		
 		

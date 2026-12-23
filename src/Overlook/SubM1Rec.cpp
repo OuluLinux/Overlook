@@ -339,11 +339,15 @@ void S1RecorderRun(const Vector<String>& tokens) {
 		while (true) {
 			pass_no++;
 
-			// ---- connection upkeep (loader idiom copied verbatim; Init's
-			//      polarity is the one the loader thread trusts) -------------
+			// ---- connection upkeep ----------------------------------------
+			// MetaTrader::Init returns !init_success: ZERO MEANS CONNECTED
+			// (main.cpp loader trusts exactly this: "if (!mt.Init(..)) break").
+			// Assigning the raw result to mt_up is INVERTED -- shipped once on
+			// 2026-12-23: the daemon recorded only during unhealthy warm-up and
+			// froze every pass once the terminal went fully healthy. Negate.
 			if (!mt_up) {
 				try {
-					mt_up = mt.Init(Config::arg_addr, Config::arg_port);
+					mt_up = !mt.Init(Config::arg_addr, Config::arg_port);
 				}
 				catch (...) {
 					mt_up = false;

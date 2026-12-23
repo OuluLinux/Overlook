@@ -157,3 +157,21 @@ master branch).
 - Logs outside repo: C:\Users\sblo\OuluLinux\p6-build-1.log (failed),
   p6-build-2.log (green); bin\tmp\zip-sweep-2026-12-23.log,
   zip-sweep-smoke.log, indcache-rename-check.log.
+
+## 8. Addendum -- stale-exe incident (2026-12-23, late)
+
+Seppo reported: "LoaderWindow is on currently and it doesnt show progressbar
+nor label." Diagnosis: bin\Overlook.exe was the OLD 14:42 build; the fresh
+16:21 loader-UI build had linked into the config directory but the entrypoint
+copy never landed. Root cause: uppbuilder's entry-copy step is not guaranteed
+(project memory uppbuilder-windows-invocation, "Entry-copy is NOT guaranteed").
+Fix applied: killed the running Overlook.exe (Windows locks the image), copied
+the config-dir artifact over bin\Overlook.exe, relaunched -- Seppo confirmed:
+"now i can see the progressbar and label, all good."
+
+Standing rule reinforced: after EVERY build, compare bin\Overlook.exe
+mtime/size against the "Build succeeded:" artifact path from the log before
+declaring anything verified. It bit again during the seconds-unit conversion
+(commit 9b2b3cb): the entrypoint stayed at the 16:21 loader build while the
+fresh 16:44 artifact waited on the purge-rebuild import (PID 27204) holding
+the lock; the copy is queued for import completion.

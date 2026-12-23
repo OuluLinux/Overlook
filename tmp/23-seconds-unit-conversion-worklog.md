@@ -1,0 +1,75 @@
+# 23 -- Seconds-based period unit (phase 1) -- worklog 2026-12-23
+
+Directive (Seppo, superseding the #29 option-(c) named-refusal decision):
+"that whole function might need to be changed... Most likely it should be
+removed or changed to GetSecondPeriod and we would convert that period integer
+to second based everywhere it currently uses M1." Plus: unit-explicit function
+names so future MT4/MT5 import code never has to guess seconds-vs-minutes.
+Confirmed via plan-mode questions: unit in every name; scope includes libmt.
+
+## Why phase 1 is cache-safe
+
+The periods table keeps the SAME row names and ORDER -- only the stored value
+unit changes (minutes -> seconds). Every cache directory key embeds the tf
+INDEX (`0-<sym>-<tfi>-...`), so all existing corecaches stay valid untouched.
+Adding S1/S5/S15/S30 rows would shift indices and force a purge -- that is
+deliberately deferred to phase 2 (rides with the GUI timeframe wiring).
+
+Also established during exploration: the production release build never
+defined `flagSECONDS` (artifact dir carries no Seconds token), so the entire
+codebase ran minute-based with a dormant parallel seconds mode -- one branch
+of which (DataBridgeCommon::RefreshTimeBuffers `minperiod * 60`) was even
+internally inconsistent under flagSECONDS. The conversion makes the seconds
+mode permanent and deletes the duality instead of maintaining two units.
+
+## Changes (commit 9b2b3cb)
+
+- System.cpp: live registration unconditional-seconds (MT TFs x60 at the one
+  broker boundary; H12=720; D1.N phase placeholders 60 = old 1 minute);
+  offline-import fallback table in seconds (M1=60 ... MN1=2592000);
+  AddPeriod anchor rule "first==1(minute)" relaxed to period>0.
+- Core.h/.cpp: GetMinutePeriod() -> GetSecondPeriod(); Core::GetTimeframe()
+  documented as table INDEX (not a duration).
+- Brokerage.h (libmt): GetTimeframe -> GetTimeframeMinutes (values UNCHANGED --
+  mt_snapshot.bin + terminal RPC domain stay byte-compatible); MetaTrader.cpp
+  reload ASSERT follows the rename. Overlook.upp: dead "GUI MT SECONDS"
+  mainconfig row removed.
+- DataBridgeCommon.cpp: SyncData ifdefs collapsed to the seconds side, both
+  minute-only ASSERT(...second==0) deleted; RefreshTimeBuffers steps
+  `time += tf_secs` (was minperiod*60).
+- main.cpp: start-time backfill ifdef collapsed to the production branch
+  (~2-month window).
+- Indicators.cpp/.h (all 12 sites, numerically identical on minute TFs):
+  SpeculationOscillator volume floor 10/3600*secs; PeriodicalChange + Anomaly
+  Init/Start week buckets in seconds incl. seconds-of-bar term; VolatilitySlots
+  + VolumeSlots slot maps in seconds; Calendar timestep (ifdef gone);
+  SweetSpot news/volat delays stay MINUTES in the UI Arg (range 1..1000 kept),
+  converted once against tf_secs. Members tfmin -> tfsecs.
+- HistoricalData.cpp/.h: InitTfPeriods + PeriodSupported work in seconds
+  (finest-skip secs<=60 also covers the D1.N placeholders); TfPeriod.mins ->
+  .secs; FloorBucket KEEPS a documented minute-domain parameter with an
+  explicit UNIT BOUNDARY comment (callers pass secs/60) because imported
+  history is minute-granular and its constants are day/week/month keyed.
+  Report labels m -> s.
+
+## Verification state
+
+- Residual sweep: zero occurrences of GetMinutePeriod / tfmin / tf_mins /
+  flagSECONDS / min_period left in src.
+- Release BLITZ build clean: p6-periodsecs-build-1.log -- "Build succeeded",
+  artifact bin\MSVS26x64-Blitz-Gui-Msc-Mt-Overlook_App-Release-Win32\Overlook.exe
+  (6,406,656 B, 16:44). Only pre-existing C4244 warning noise.
+- PENDING (blocked on purge-rebuild import PID 27204 holding bin\Overlook.exe):
+  entrypoint copy, -s1derive / IndCache harness re-runs, runtime smoke.
+- Known reported side effect: ActiveSession "symtf" wire dump now carries
+  second-valued integers (TF names unchanged) -- any remote consumer must
+  know the unit changed.
+
+## Follow-ups
+
+1. On import completion: copy artifact over bin\Overlook.exe (verify
+   timestamp), run harnesses + smoke, commit docs.
+2. Phase 2 (#29): S-row table entries + GUI selector + cache-dir redirect
+   seam + purge cycle for the index shift.
+3. Memory refreshed: project/overlook-period-unit-refusal-c29.md rewritten
+   for the supersession (option c never shipped as code; direction replaced).

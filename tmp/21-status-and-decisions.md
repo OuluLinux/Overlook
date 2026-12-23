@@ -74,15 +74,53 @@ indicators has ever seen. Three candidate meanings were on the table:
 - **(c) Refuse sub-minute charts to those indicators** (guards named-refuse
   S1..S30): smallest change, fails safe and visibly.
 
-**DECIDED — Seppo chose (c), 2026-12-23.** The six guarded indicators will
-named-refuse S1..S30 charts (RefusedByDesign-style visible refusal, never a
-silent wrong number); no guard arithmetic changes, no fractional-minute
-semantics are introduced anywhere.
+**SUPERSEDED — Seppo changed direction later the same day (2026-12-23):**
+instead of refusing sub-minute charts, change the fundamental unit itself —
+*"that whole function might need to be changed... Most likely it should be
+removed or changed to GetSecondPeriod and we would convert that period integer
+to second based everywhere it currently uses M1."* Plus, for future MT4/MT5
+import code: unit-explicit function names so nobody ever has to guess
+"is it seconds or is it minutes". Options (a)/(b)/(c) above are moot: in a
+seconds-based world S1 is simply `1` — no fractions, no refusals needed.
+
+**PHASE 1 EXECUTED — commit 9b2b3cb (2026-12-23).** Seconds is now the single
+canonical period unit:
+- Periods table registered in seconds unconditionally — one explicit x60 lives
+  at the broker boundary (`System.cpp`). The dormant `flagSECONDS` build
+  variant is collapsed/removed everywhere (including its now-meaningless
+  `GUI MT SECONDS` mainconfig row in Overlook.upp); offline-import fallback
+  table converted to seconds; `AddPeriod`'s "first period == 1 (minute)"
+  anchor relaxed to `period > 0` (grep-verified nothing reads periods[0]).
+- `GetMinutePeriod()` -> `GetSecondPeriod()`; all 12 indicator arithmetic
+  sites converted with numerical identity on every existing minute TF; the
+  week-slot bucket math now carries seconds-of-bar too, so it stays exact
+  when sub-minute rows arrive.
+- Unit-explicit names (Seppo's rule for future import code): broker layer
+  `GetTimeframe` -> `GetTimeframeMinutes` (VALUES unchanged — mt_snapshot.bin
+  and the terminal RPC domain stay byte-compatible); `Core::GetTimeframe`
+  documented as table INDEX, not a duration; ambiguous `tfmin`/`tf_mins`
+  locals+members renamed `tfsecs`/`tf_secs`.
+- Import layer (`HistoricalData`) works in seconds end-to-end; `FloorBucket`
+  deliberately keeps a documented MINUTE-domain parameter (callers pass
+  `secs / 60`) because imported history is minute-granular and its constants
+  are day/week/month keyed.
+- Verification: release BLITZ build clean (p6-periodsecs-build-1.log,
+  "Build succeeded"); entrypoint copy to bin\Overlook.exe deferred while the
+  purge-rebuild import (PID 27204) holds the lock. Runtime harnesses + smoke
+  ride with that completion.
+- **No cache impact by design:** TF row names and ORDER are unchanged, so
+  every existing tf index — and therefore every cache directory key
+  (`0-<sym>-<tfi>-...`) — stays valid. Zero purge needed for this change.
+
+**PHASE 2 (stays with #29):** add S1/S5/S15/S30 rows to the periods table +
+GUI timeframe-selector wiring + the per-TF cache-dir redirect seam + whatever
+purge/rebuild an index shift requires. Until that lands, sub-minute charts
+simply cannot be selected (no refusal machinery was ever built — none is
+needed now).
 
 The second, smaller piece needs NO decision: derived-TF caches must live under
 their own cache-directory key so S1..S30 data can never collide with M1 files
-(the "cache_dir redirect seam"). Mechanical, and now unblocked — the GUI
-timeframe increment (#29 remainder) can proceed on this basis.
+(the "cache_dir redirect seam"). Mechanical — it rides with phase 2.
 
 **Cleanup-project stragglers (phases 3-6, open since 2026-12-20):**
 - E1 mirror sync both sides — Windows/Z: and Linux sides of the repos; mechanical
@@ -222,9 +260,11 @@ instead. Saved to project memory.
 1. **#23 purge**: "Delete old" ordered; zip corpus proven complete beforehand;
    purge-rebuild `-import` is executing now (details in section 1). Remaining
    micro-decision afterwards: whether to flip `compress_v2` ON for future runs.
-2. **#29 period-unit semantics**: chose **(c)** — the six guarded indicators
-   named-refuse S1..S30 charts; no fractional-minute semantics anywhere
-   (full plain-language write-up in section 1).
+2. **#29 period-unit semantics**: option (c) was chosen, then SUPERSEDED the
+   same day — Seppo ordered the underlying unit changed to seconds
+   (`GetSecondPeriod` everywhere, unit-explicit names for future MT4/MT5
+   imports). Phase 1 executed 2026-12-23 (commit 9b2b3cb, full write-up in
+   section 1); S-row entries + GUI timeframe wiring remain as #29 phase 2.
 3. **E2 default-branch**: single branch `master` executed (section 1 stragglers).
 
 **NO — proceed autonomously whenever you want them scheduled:**

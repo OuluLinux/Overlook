@@ -317,6 +317,8 @@ void S1RecorderRun(const Vector<String>& tokens) {
 			poll_secs = 30;
 		int total_minutes = tokens.GetCount() > 2 ? ScanInt(tokens[2]) : 0;
 		String venue = tokens.GetCount() > 3 ? tokens[3] : String("weltrade");
+		if (venue.Left(6) == "venue=")          // documented key=value form must be stripped, not taken literally
+			venue = venue.Mid(6);
 		if (venue.IsEmpty())
 			venue = "weltrade";
 
@@ -463,9 +465,15 @@ void S1RecorderRun(const Vector<String>& tokens) {
 				rows_total += all_rows.GetCount();
 				syms_written++;
 
-				// day stamps: venue-local offsets from the live bridge, appended
-				// only beyond the newest existing stamp (dedup across passes)
-				if (!quotes.IsEmpty()) {
+				// Day stamps: venue-local offsets from the LIVE bridge, appended
+				// only beyond the newest existing stamp (dedup across passes).
+				// SKIPPED entirely while the bridge is down: with no live offset
+				// the code would fall back to 0 and silently mix UTC-midnight
+				// stamps into venue-local grids (observed 2026-12-23 smoke). Rows
+				// and cursor still persist offline; the next online pass
+				// recomputes crossings over the whole span, so missed midnights
+				// backfill in correct order.
+				if (mt_up && !quotes.IsEmpty()) {
 					Vector<long long> days = S1DayCrossings(
 						quotes[0].epoch, quotes[quotes.GetCount() - 1].epoch,
 						venue_offset_hours);

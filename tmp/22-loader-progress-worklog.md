@@ -100,7 +100,49 @@ from the still-present Weltrade-Demo `.hst` history (receipt-proven path).
 migration it was gated on is now executing, so flipping it is the natural NEXT
 step pending Seppo's go.
 
-## 5. Files touched
+## 5. Branch consolidation (Seppo caught the stale GitHub view — same session)
+
+Seppo opened github.com/OuluLinux/Overlook, saw NO changes, and found both
+`master` and `main`. Diagnosis: default branch = `master`, still parked at the
+pre-tidy archive tip `b9a7c1a`; all 63 tidy commits (incl. today's) were on
+`main`. The two histories diverged completely at the 2026-12-20 reconstruction
+(master's 683 old-format commits are NOT ancestors of main), so merging was
+impossible — but nothing was at risk: the old tree is exactly the tag
+`archive/pre-tidy-2026-12-20`.
+
+Executed per Seppo's "only master" order (2026-12-23):
+1. Pushed the archive tag to origin FIRST (it existed only locally).
+2. Force-moved `master` b9a7c1a -> 36932d1 (tidy tip); default stays master,
+   so the GitHub front page shows current work with zero web-side fiddling.
+3. Deleted remote `main`; local repo switched to master (upstream origin/master),
+   local `main` deleted. A mid-checkout timeout (interactive unlink prompt over
+   the Okular-locked tmp/21 md) left a stale index.lock + half-applied tree —
+   recovered via `branch -f` + `symbolic-ref` + `reset --hard` (no worktree
+   churn on the locked file; trees identical at the shared tip).
+4. README.md + AGENTS.md rewritten for single-branch reality (stale two-branch
+   wording removed; README reordered per Seppo: image near top, History LAST;
+   added a 2026-12-21...23 history line and the BLITZ build caveat). Commit
+   e7555d6, pushed.
+
+Also killed: zombie `Overlook.exe -merge` PID 13088 (started 14:42:56 by the
+earlier receipt-verification run; its work completed — receipt verified — but
+the process sat in the known exit-idle teardown stall ever since).
+
+Note: tmp/21-status-and-decisions.md could not be edited repeatedly (EPERM on
+atomic rename) — RestartManager names **okular (PID 28364)** as the holder.
+The plain-language #29 rewrite is prepared and will land as soon as the file
+is closed in Okular (or okular is killed on Seppo's word).
+
+## 6. Post-consolidation actions
+
+- Purge-and-rebuild `-import` LAUNCHED (background, from bin\, log
+  bin\tmp\import-purge-2026-12-23.log) — first live run of the new progress
+  window through the parse sweep; CORECACHE PURGED fires at ExportToCache start.
+- mgr synced + pushed (Plans 16de28d): task #10/E2 -> done (branch decision),
+  task #23 -> in-progress with the zip-corpus verdict and migration state.
+- Memory saved: uppbuilder BLITZ unity-collision pitfall (project memory).
+
+## 7. Files touched
 
 - src/Overlook/main.cpp — LoaderWindow controls/layout, CLI-phase-in-worker
   restructure, LoaderProgress bridge, arg wiring (dl_filter/do_merge/...).

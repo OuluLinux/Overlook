@@ -313,6 +313,22 @@ exact, offline pass logs days+=0 without touching stamp files. The daemon now
 runs always-on at poll_secs=60, total_minutes=0 (feed tops out ~1 Hz; faster
 polls only add whole-store rewrite churn).
 
+### CRITICAL polarity fix (c56b820) -- the smoke sessions were lying
+
+Deploying always-on exposed an inversion the smokes masked: MetaTrader::Init
+returns !init_success (ZERO = connected; the main loader trusts exactly this).
+The daemon assigned the raw result to mt_up, so it recorded only during
+UNHEALTHY warm-up ("failure" passes fetched via the file-server port, which
+serves regardless of login state) and FROZE every pass once the terminal went
+fully healthy. Symptom that broke the cover story: 8 consecutive mt=DOWN
+passes on a perfectly healthy terminal (RPC confirmed listening on 42000 +
+file server on 42100). Fix: negate per loader idiom. Post-fix proof within one
+pass: instant mt=up, capture growing through offset-resume (+7,150 B between
+consecutive passes), parsed count climbing (1,058,164 -> 1,068,910), rows==span
+exact, off_h=-2 live venue stamps. The earlier "RPC warm-up takes several
+minutes" narrative in this worklog was actually this bug plus genuine brief
+warm-up at first-ever connect.
+
 ### Remaining before "always-on" is fully hardened
 
 - Boot persistence (scheduled task / startup shortcut) -- process dies with

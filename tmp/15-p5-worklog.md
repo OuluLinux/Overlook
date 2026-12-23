@@ -182,3 +182,117 @@ routing, sim-cap enforcement on backfill writes) is the remaining #28 increment;
 the live bridge wired, which rides the RPC seams documented in the kickoff exploration.
 Real S1 collection therefore starts accruing once the daemon loop lands and a terminal
 runs; format/provenance guarantees are already production-shape.
+
+### Task #29 — derive S5/S15/S30 from recorded S1 (2026-12-23) — DONE (headless core; GUI-wiring increment awaits Seppo)
+
+**Exploration inputs (Explore agent, file:line-verified):**
+- NO `AggregateBars` symbol exists; the -import fold machinery is FoldTickIntoBar (:588,
+  open=earliest/close=latest/high=max/low=min/vol=sum), FoldBarIntoBar (:596), template
+  CloseBarApply (:1619, carried-O/L/H forward-fill + is_new/exact-prov slot) — ALL inside
+  HistoricalData.cpp's anonymous namespace (not linkable). Class-B stores need NONE of the
+  carry-forward machinery anyway (no volume sum, close derives as next-open, every second
+  slot always exists) => #29 ships its OWN small fold rather than exposing internal funcs.
+- FloorBucket (:552) is wall-clock-fields-only ("source seconds are always 0") — useless
+  here; class-B flooring is plain **epoch-divisible** (`t / gran`).
+- Timeframe vocabulary traps (for the later GUI-wiring increment, NOT this headless core):
+  periods[] unit is compile-time (minutes vs flagSECONDS seconds); PHASETF=9 offset; six
+  indicators branch on GetMinutePeriod() (SpeculationOscillator :2599, PeriodicalChange
+  :4699, VolatilitySlots :4999/:5048, VolumeSlots :5089/:5107, Anomaly :5854, Calendar
+  :6692/:7186) and would misread sub-minute period numbers; PeriodSupported/InitTfPeriods
+  skip mins<=1; CoreIO::cache_dir member override (CoreIO.cpp:128) is the cleanest seam to
+  point a tf at a subm1 dir since NO load path branches on tf today. Charts themselves are
+  duration-agnostic (zero tf math in GraphCtrl; most indicators pure row-index).
+- V2 refusal rails confirmed again: dirty persistence (CoreIO::Put) and MergeRewriteWriter
+  refuse sidecar'd targets by name — derived stores inherit both guards free.
+
+**Design decisions:**
+- **D-P5-29-1**: fold lives in SubM1Rec (pipeline module beside the tick fold); pure
+  `FoldS1Columns(t[], o[], l[], h[], sprd[], cnt[] -> S1AggRow[])`, epoch-divisible
+  buckets, gap-free inclusive span (interior empty buckets -> has_data=false rows).
+- **D-P5-29-2**: bucket provenance rule (conservative under D6): ALL data-bearing
+  constituents PROV_S1_REAL_TICK -> bucket PROV_S1_REAL_TICK; ANY PROV_S1_SIMULATED among
+  them -> PROV_S1_SIMULATED (a sim-touched bucket may never masquerade as real tape);
+  zero data-bearing constituents -> PROV_EMPTY. Sim content stays strippable because the
+  marker travels with the row forever.
+- **D-P5-29-3**: field rules: o=first data-bearing second's open, l/h=min/max of those
+  opens' lows/highs across the bucket, sprd=LAST positive spread in the bucket (current
+  market condition dominates), n=SUM of tick_counts (density preserved exactly; the
+  thin-hour signal survives derivation), t=bucket-start epoch (divisible by gran).
+- **D-P5-29-4**: daystamp passthrough — derived dirs copy the source's day-crossing list
+  (same venue timeline; no re-derivation). Source time column read raw via the standard
+  reader (buf4 never sidecar'd => size/8 rows).
+- **Boundary honesty (recorded)**: GUI selection ("select S1 exactly like M1") requires
+  pinning period-unit semantics + guarding the six GetMinutePeriod indicators + the
+  cache_dir redirect — a decision-shaped increment awaiting Seppo (which unit convention:
+  resurrect flagSECONDS seconds-as-number vs minutes-field extension). Headless core
+  (#29-now) delivers the storage guarantee half complete and safe.
+
+**Shipped (headless core):**
+- `FoldS1Columns` (SubM1Rec): pure column fold, epoch-divisible buckets, gap-free
+  inclusive span, D-P5-29-2/3 rules implemented verbatim; refuses unsorted/misaligned/
+  zero-gran input BY NAME via `why`.
+- `S1DerivePersist`: derived rows through the REAL CacheRowWriter compressed stack +
+  Prov::Writer fed FROM THE FOLD (explicit Flush before scope exit — #27 lesson applied
+  proactively this time).
+- `-s1derive [seconds]` harness (default 90000 = ~25h tape anchored on verified midnight
+  1735689600): golden fixtures G0/G1 (hand-computed, incl. bad-tick spread hold-out,
+  thin-second-inside-bucket, any-sim-not-upgraded-by-real-tail) + refusal shapes +
+  whole-corpus pipeline: synth mixed real/sim/thin content (integer-tick-space prices —
+  see trail item 2) -> REAL writer persist -> ReadV2All/raw-time read-back -> exactness
+  vs source -> RLE prov expansion -> per-gran fold -> INDEPENDENT push-pass rescan
+  (different algorithmic shape from the fold's pull-walk state machine) -> persisted
+  round-trip (sidecar presence, col0 exactness) -> prov census arithmetic -> daystamp
+  passthrough equality. Audit tmp\s1derive.txt with section-boundary flushed checkpoints
+  (earned their keep twice below; kept as permanent trail).
+
+**Root cause of the "silent death" saga (the big one):**
+The process was NOT crashing in the fold/persist code at all. `CreateBitmapVarintCodec()`
+(and its Huffman sibling) hands out a function-static instance but calls
+`CodecRegistry::Register(...)` on EVERY invocation, and Register THREW Exc on duplicate
+tag/name. Every pre-existing harness happened to call a factory exactly once per process
+(bench/v2rt/l1wire/s1rec single-store runs) — so the trap never fired. The moment any
+process constructs TWO stores (this harness: warm corpus + derived dirs), the second
+factory call threw an uncaught C++ exception inside the codec factory: release builds
+surface it as fastfail 0xC0000409 with zero stdout, dbg.exe showed it as first-chance
+0xe06d7363 with garbage symbolication. **Fix: Register is now idempotent for same-instance
+re-registration (tag+name+codec pointer match => silent return); genuine conflicts still
+throw.** Production significance: the #28 daemon loop writes MULTIPLE stores per process
+(symbols × granularities) and would have died on its second store write — this was a live
+production bug found by the harness, not harness noise.
+
+**Build/harness trail (fixes along the way):**
+1. Golden2 fixture sim-block placement (s>=6 leaked sims into bucket A) + corpus prices
+   composed in float space (`tick/1e5 - 0.00003` lands ULPs off `(tick-3)/1e5`) + sec9
+   same-bucket flooring expectation — three fixture bugs fixed pre-session-resume; goldens
+   then passed 19/19 untouched.
+2. Rescan expectation used `Vector<int>(n)` sized ctor WITHOUT zeroing — this fork leaves
+   elements UNINITIALIZED (phantom SIM tallies flagged clean buckets). Explicit zero-fill
+   added + comment. (Same-family trap as Vector operator= being deleted: fork containers
+   demand explicit initialization discipline.)
+3. Diagnostic scaffolding (noio arm-compare switch, warmup probe, sub-step DP checkpoints)
+   added to localize the fault when checkpoint trails proved misleading (crash point MOVED
+   between builds — classic layout-dependent detonation of an upstream throw/corruption;
+   the empty derive dir + missing "# codec made" stamp finally pinned it to the factory
+   call itself). ALL scaffolding removed after the root cause landed; remaining trail is
+   section boundaries only.
+4. `rt[j] = st[j]` build break confirmed AGAIN: Vector copy-assign deleted in this fork
+   (move-ctor suppression) — element-wise copies required.
+
+**Verification matrix (release build, bin\, post-cleanup binary):**
+| run | result |
+|---|---|
+| -s1derive (90000s default) | **59/59 PASS** — gran5: 18000 rows prov REAL=17900/SIM=100; gran15: 6000 rows 5966/34; gran30: 3000 rows 2983/17 (sim-block bucket-touch arithmetic exact: ceil(500/gran)) |
+| -subm1bench | 32/32 PASS (regression-clean) |
+| -s1rec synth 8640 | 16/16 PASS (regression-clean) |
+| -l1wire | 37/37 PASS (regression-clean) |
+| -v2rt 5000 | 38 checks 0 fails (regression-clean) |
+
+Note: debug-config exe beside which Overlook.log lives is STALE (built mid-diagnosis
+before the registry fix); rebuild debug config if that lane is needed again. Release
+entrypoint restored last (bin\Overlook.exe = release, per Seppo's rule).
+
+**Boundary honesty:** headless storage half of #29 is COMPLETE and verified end-to-end.
+Still outstanding under task #29: the GUI timeframe wiring increment (period-unit
+semantics decision, six GetMinutePeriod guards, CoreIO::cache_dir redirect seam) — awaits
+Seppo's unit-convention choice as recorded above. And #28's daemon-loop tail remains open
+(it now benefits from the registry fix landing first).

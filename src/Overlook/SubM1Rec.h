@@ -81,6 +81,49 @@ Vector<long long> S1DayCrossings(long long prev_epoch, long long cur_epoch, int 
 // Audit bin\tmp\s1rec.txt. Default seconds = 8640 (one demo hour).
 void S1RecorderRun(const Vector<String>& tokens);
 
+// ---------------------------------------------------------------------------
+// P5 task #29: derive S5/S15/S30 from a recorded S1 store (D14 -- ONE
+// recording path, derived granularities are folds of the same tape). The
+// fold is standalone here on purpose: the -import machinery (FoldTickIntoBar/
+// CloseBarApply, HistoricalData.cpp anon namespace) is minute-grid, wall-clock
+// floored and not linkable; class-B stores need neither carry-forward nor
+// volume sums -- flooring is plain epoch-divisible (t / gran_seconds).
+//
+// Bucket provenance rule (D-P5-29-2, conservative under D6): ALL data-bearing
+// constituents PROV_S1_REAL_TICK -> bucket PROV_S1_REAL_TICK; ANY simulated
+// constituent -> PROV_S1_SIMULATED (never masquerade as real tape); zero
+// data-bearing constituents -> PROV_EMPTY. Field rules (D-P5-29-3): o=first
+// data-bearing second's open, l/h=extremes over those, sprd=LAST positive
+// spread (current condition dominates), n=SUM of tick_counts (density signal
+// survives derivation exactly). Day stamps pass through (D-P5-29-4).
+// ---------------------------------------------------------------------------
+
+struct S1AggRow {
+	long long t;       // bucket-start epoch (divisible by gran_seconds)
+	double  o, l, h, sprd, n;
+	bool    has_data;  // false => prov EMPTY thin bucket
+	byte    prov;      // ProvCode for this row (7/8/0 per D-P5-29-2)
+};
+
+// Pure column fold: source arrays must be equal-length, time-sorted ascending,
+// epoch-aligned rows read back from an S1 store. src_prov carries each source
+// row's ProvCode (7/8/0 drive the D-P5-29-2 bucket rule -- sim-vs-real is NOT
+// inferable from tick counts). Refuses misaligned/unsorted input BY NAME via
+// `why`.
+bool FoldS1Columns(const Vector<double>& t, const Vector<double>& o,
+                   const Vector<double>& lo, const Vector<double>& hi,
+                   const Vector<double>& sprd, const Vector<double>& cnt,
+                   const Vector<byte>& src_prov, int gran_seconds,
+                   Vector<S1AggRow>& out, String& why);
+
+// -s1derive headless verification: builds a synthetic S1 corpus (mixed
+// real/sim/thin content), reads it back through the REAL readers, derives
+// S5/S15/S30 into sibling dirs through the REAL writer+prov stack, and checks
+// every layer against independently computed expectations (golden fixture +
+// whole-corpus rescan). Optional token[0] = corpus seconds (default 90000).
+// Audit bin\tmp\s1derive.txt.
+void S1DeriveRun(const Vector<String>& tokens);
+
 } // namespace Overlook
 
 #endif // _Overlook_SubM1Rec_h_

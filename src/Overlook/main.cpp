@@ -884,6 +884,8 @@ GUI_APP_MAIN {
 	Vector<String> subm1bench_tokens; // optional [rows] token after -subm1bench
 	bool s1recmode = false;        // -s1rec S1 recorder fold/persist (P5 #28)
 	Vector<String> s1rec_tokens;   // [synth [secs] | replay <file>] tokens
+	bool s1derivemode = false;     // -s1derive S5/S15/S30 derivation verification (P5 #29)
+	Vector<String> s1derive_tokens; // optional [seconds] token
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -949,6 +951,12 @@ GUI_APP_MAIN {
 			s1recmode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				s1rec_tokens.Add(args[j]);
+		}
+		// -s1derive optional [seconds] token, same collection pattern
+		if (args[i] == "-s1derive") {
+			s1derivemode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				s1derive_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -1050,6 +1058,12 @@ GUI_APP_MAIN {
 	// Storage-v2 P5 task #28: S1 recorder fold/persist entry.
 	if (s1recmode) {
 		S1RecorderRun(s1rec_tokens);
+		return;
+	}
+
+	// Storage-v2 P5 task #29: derived-granularity verification harness.
+	if (s1derivemode) {
+		S1DeriveRun(s1derive_tokens);
 		return;
 	}
 

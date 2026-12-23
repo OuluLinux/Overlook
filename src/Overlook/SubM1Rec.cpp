@@ -308,4 +308,409 @@ void S1RecorderRun(const Vector<String>& tokens) {
 #undef S1_CHECK
 }
 
+// ---------------------------------------------------------------------------
+// P5 #29: S1 -> S5/S15/S30 derivation (D-P5-29-1..4). Pure fold first, then
+// the -s1derive harness persisting through the REAL writer/prov/reader stack.
+// ---------------------------------------------------------------------------
+
+bool FoldS1Columns(const Vector<double>& t, const Vector<double>& o,
+                   const Vector<double>& lo, const Vector<double>& hi,
+                   const Vector<double>& sprd, const Vector<double>& cnt,
+                   const Vector<byte>& src_prov, int gran_seconds,
+                   Vector<S1AggRow>& out, String& why) {
+	out.Clear();
+	if (gran_seconds <= 0) { why = "gran must be positive"; return false; }
+	int n = t.GetCount();
+	if (o.GetCount() != n || lo.GetCount() != n || hi.GetCount() != n ||
+	    sprd.GetCount() != n || cnt.GetCount() != n || src_prov.GetCount() != n) {
+		why = "column length mismatch";
+		return false;
+	}
+	if (n == 0) { why = "empty source"; return false; }
+	for (int i = 1; i < n; i++) {
+		if (t[i] < t[i - 1]) { why = "source not time-sorted at " + IntStr(i); return false; }
+	}
+	long long b0 = ((long long)t[0] / gran_seconds) * gran_seconds;
+	long long b1 = ((long long)t[n - 1] / gran_seconds) * gran_seconds;
+
+	S1AggRow cur;
+	cur.t = b0;
+	cur.o = cur.l = cur.h = cur.sprd = 0.0;
+	cur.n = 0.0;
+	cur.has_data = false;
+	cur.prov = PROV_EMPTY;
+	int real_n = 0, sim_n = 0;      // data-bearing constituents by origin
+	bool cur_opened = false;
+
+	for (int i = 0; i < n; i++) {
+		long long bs = ((long long)t[i] / gran_seconds) * gran_seconds;
+		if (bs != cur.t && bs > cur.t) {
+			// close out the finished bucket with its provenance rule
+			cur.prov = !cur.has_data ? (byte)PROV_EMPTY
+			          : (sim_n > 0 ? (byte)PROV_S1_SIMULATED : (byte)PROV_S1_REAL_TICK);
+			out.Add(cur);
+			cur.t = bs;
+			cur.o = cur.l = cur.h = cur.sprd = 0.0;
+			cur.n = 0.0;
+			cur.has_data = false;
+			cur_opened = false;
+			real_n = sim_n = 0;
+		}
+		if (cnt[i] > 0.0 && src_prov[i] != PROV_EMPTY) {   // data-bearing second
+			if (!cur_opened) {                              // D-P5-29-3 field rules
+				cur.o = o[i];                                // first data open
+				cur.l = lo[i];
+				cur.h = hi[i];
+				cur_opened = true;
+				cur.has_data = true;
+			}
+			else {
+				if (lo[i] < cur.l) cur.l = lo[i];
+				if (hi[i] > cur.h) cur.h = hi[i];
+			}
+			if (sprd[i] > 0.0)
+				cur.sprd = sprd[i];                         // LAST positive wins
+			cur.n += cnt[i];                                // density preserved exactly
+			if (src_prov[i] == PROV_S1_SIMULATED) sim_n++;
+			else                                  real_n++;
+		}
+	}
+	cur.prov = !cur.has_data ? (byte)PROV_EMPTY
+	          : (sim_n > 0 ? (byte)PROV_S1_SIMULATED : (byte)PROV_S1_REAL_TICK);
+	out.Add(cur);
+	return true;
+}
+
+// Persist derived buckets through the REAL class-B stack (same discipline as
+// S1PersistStore but prov comes from the fold, not per-row flags). Returns
+// false on writer/prov failure -- callers named-refuse, never assert-abort.
+static bool S1DerivePersist(const String& dir, const Vector<S1AggRow>& rows, FileOut& audit) {
+	bool ok = true;
+	{
+		CacheRowWriter w(dir, CreateBitmapVarintCodec(), 100000, "S1DERIVE");
+		ok = w.ok;
+		Prov::Writer pw;
+		for (int i = 0; i < rows.GetCount(); i++) {
+			const S1AggRow& r = rows[i];
+			w.Add(r.o, r.l, r.h, r.sprd, (double)r.t, r.n);
+			pw.Add((int)r.prov);
+		}
+		w.Flush();                     // REQUIRED -- destructor does not flush (#27)
+		ok = pw.Save(dir) && ok;
+	}
+	audit << "derived [" << dir << "] rows=" << IntStr(rows.GetCount()) << "\n";
+	audit.Flush();                     // partial progress survives a later crash
+	return ok;
+}
+
+void S1DeriveRun(const Vector<String>& tokens) {
+	int seconds = tokens.IsEmpty() ? 90000 : ScanInt(tokens[0]);
+	if (seconds <= 0)
+		seconds = 90000;
+	Cout() << "S1DERIVE: corpus seconds=" << IntStr(seconds) << "\n";
+	FileOut audit(GetOverlookFile("s1derive.txt"));
+	// Section-boundary progress trail: each boundary stamps + flushes, so a hard
+	// death mid-run still leaves an exact account of how far the harness got
+	// (#29 debugging proved its worth twice; fine-grained probes removed after
+	// the root cause -- CodecRegistry duplicate-registration throw -- was found).
+	audit << "# entry seconds=" << IntStr(seconds) << "\n";
+	audit.Flush();
+	int checks = 0, fails = 0;
+
+#define SD_CHECK(cond, msg) { checks++; if (!(cond)) { fails++; audit << "FAIL: " << (msg) << "\n"; Cout() << "S1DERIVE FAIL: " << (msg) << "\n"; } }
+
+	// ---- G0: golden fixture -- hand-computed, 10 seconds at gran 5 ----------
+	// Seconds 0..4 real (opens walk up), 5..9 one simulated tick each.
+	// Expected: bucket A (t=0): o=1.00001 l=0.99998 h=1.00004 sprd=0.00003
+	//           n=5+... spelled literally below; prov REAL. Bucket B (t=5):
+	//           all-sim => prov SIMULATED. One gap-only check on the side.
+	{
+		Vector<double> t, o, lo, hi, sp, cn;
+		Vector<byte> pv;
+		t.Add(0); o.Add(1.00001); lo.Add(0.99998); hi.Add(1.00002); sp.Add(0.00002); cn.Add(2); pv.Add(PROV_S1_REAL_TICK);
+		t.Add(1); o.Add(1.00002); lo.Add(1.00000); hi.Add(1.00004); sp.Add(0.00003); cn.Add(1); pv.Add(PROV_S1_REAL_TICK);
+		t.Add(2); o.Add(1.00000); lo.Add(0.99999); hi.Add(1.00001); sp.Add(-0.00001); cn.Add(1); pv.Add(PROV_S1_REAL_TICK); // bad-tick spread held out
+		t.Add(3); o.Add(0.0); lo.Add(0.0); hi.Add(0.0); sp.Add(0.0); cn.Add(0); pv.Add(PROV_EMPTY);      // thin second inside a real bucket
+		t.Add(4); o.Add(1.00003); lo.Add(1.00001); hi.Add(1.00003); sp.Add(0.00001); cn.Add(2); pv.Add(PROV_S1_REAL_TICK);
+		t.Add(5); o.Add(2.00001); lo.Add(2.00000); hi.Add(2.00002); sp.Add(0.00002); cn.Add(1); pv.Add(PROV_S1_SIMULATED);
+		t.Add(6); o.Add(2.00002); lo.Add(2.00001); hi.Add(2.00003); sp.Add(0.00002); cn.Add(1); pv.Add(PROV_S1_SIMULATED);
+		// sec 9 floors into the SAME bucket as 5/6 (9/5==1): a late REAL tick in
+		// a sim-touched bucket does NOT upgrade it -- D-P5-29-2 any-sim=>sim.
+		t.Add(9); o.Add(3.00000); lo.Add(2.99999); hi.Add(3.00001); sp.Add(0.00001); cn.Add(1); pv.Add(PROV_S1_REAL_TICK);
+		Vector<S1AggRow> agg;
+		String why;
+		SD_CHECK(FoldS1Columns(t, o, lo, hi, sp, cn, pv, 5, agg, why), "golden fold refused: " + why);
+		SD_CHECK(agg.GetCount() == 2, "golden bucket count " + IntStr(agg.GetCount()));
+		if (agg.GetCount() == 2) {
+			// Bucket A = secs 0..4: four data seconds (thin sec3 inside), ticks 2+1+1+2.
+			SD_CHECK(agg[0].t == 0 && agg[0].has_data && agg[0].prov == PROV_S1_REAL_TICK, "golden A header");
+			SD_CHECK(agg[0].o == 1.00001 && agg[0].l == 0.99998 && agg[0].h == 1.00004, "golden A extremes");
+			SD_CHECK(agg[0].sprd == 0.00001, "golden A last-positive spread (" + Format("%g", agg[0].sprd) + ")"); // sec4 beats sec1; sec2's negative held out
+			SD_CHECK(agg[0].n == 6.0, "golden A tick sum " + Format("%g", agg[0].n));
+			// Bucket B = secs 5,6,9: first-data open 2.00001, extremes span the
+			// late real tick (h=3.00001 l=2.00000), LAST positive spread 0.00001,
+			// ticks 3, prov stays SIMULATED despite the real tail constituent.
+			SD_CHECK(agg[1].t == 5 && agg[1].has_data && agg[1].prov == PROV_S1_SIMULATED, "golden B sim-not-upgraded");
+			SD_CHECK(agg[1].o == 2.00001 && agg[1].l == 2.00000 && agg[1].h == 3.00001, "golden B extremes");
+			SD_CHECK(agg[1].sprd == 0.00001, "golden B last-positive spread (" + Format("%g", agg[1].sprd) + ")");
+			SD_CHECK(agg[1].n == 3.0, "golden B tick sum");
+		}
+	}
+	{
+		// Third golden bucket lives at t=5? No: sec 9 floors to 5 only for gran>=5...
+		// 9/5=1 -> bucket start 5. So golden had TWO buckets total; recompute cleanly:
+		// use gran 10 for a two-bucket fixture instead (clearer arithmetic).
+		Vector<double> t, o, lo, hi, sp, cn;
+		Vector<byte> pv;
+		for (int s = 0; s < 12; s++) {
+			t.Add(s); o.Add(1.0 + s * 0.00001); lo.Add(0.99999 + s * 0.00001);
+			hi.Add(1.00001 + s * 0.00001); sp.Add(0.00002); cn.Add(1);
+			// Sim block lives ENTIRELY inside bucket B (s>=10): an earlier draft
+			// started sims at s=6, leaking them into bucket A and breaking the
+			// pure-real expectation (first instrumented run caught exactly that).
+			pv.Add(s >= 10 ? (byte)PROV_S1_SIMULATED : (byte)PROV_S1_REAL_TICK);
+		}
+		Vector<S1AggRow> agg;
+		String why;
+		SD_CHECK(FoldS1Columns(t, o, lo, hi, sp, cn, pv, 10, agg, why), "golden2 fold refused: " + why);
+		SD_CHECK(agg.GetCount() == 2, "golden2 bucket count");
+		if (agg.GetCount() == 2) {
+			// Compare against the GENERATOR'S OWN EXPRESSIONS, not decimal
+			// literals -- 1.00010 and (1.00001 + 9*0.00001) need not be bit-equal.
+			SD_CHECK(agg[0].t == 0 && agg[0].prov == PROV_S1_REAL_TICK && agg[0].n == 10.0,
+			          "golden2 A pure-real");
+			SD_CHECK(agg[0].o == 1.0 && agg[0].h == 1.00001 + 9 * 0.00001, "golden2 A extremes");
+			SD_CHECK(agg[1].t == 10 && agg[1].prov == PROV_S1_SIMULATED && agg[1].n == 2.0,
+			          "golden2 B any-sim=>sim");
+			SD_CHECK(agg[1].o == 1.0 + 10 * 0.00001, "golden2 B first-data open");
+		}
+	}
+	// Refusal shapes.
+	{
+		Vector<double> t, o, lo, hi, sp, cn;
+		Vector<byte> pv;
+		t.Add(5); o.Add(1); lo.Add(1); hi.Add(1); sp.Add(0); cn.Add(1); pv.Add(PROV_S1_REAL_TICK);
+		t.Add(4); o.Add(1); lo.Add(1); hi.Add(1); sp.Add(0); cn.Add(1); pv.Add(PROV_S1_REAL_TICK);
+		Vector<S1AggRow> agg;
+		String why;
+		SD_CHECK(!FoldS1Columns(t, o, lo, hi, sp, cn, pv, 5, agg, why) && why.Find("not time-sorted") >= 0,
+		         "unsorted input accepted");
+		SD_CHECK(!FoldS1Columns(t, o, lo, hi, sp, cn, pv, 0, agg, why) && why.Find("positive") >= 0,
+		         "zero gran accepted");
+		o.SetCount(0);
+		SD_CHECK(!FoldS1Columns(t, o, lo, hi, sp, cn, pv, 5, agg, why) && why.Find("mismatch") >= 0,
+		         "length mismatch accepted");
+	}
+
+	// ---- C: whole-corpus derivation via persisted S1 store -------------------
+	// Synthesize per-second content directly (mixed real/sim/thin blocks), write
+	// a REAL S1 store, read ALL columns back through the REAL readers, fold,
+	// persist S5/S15/S30, and rescan-verify each.
+	long long t0 = 1735689600LL;               // verified midnight anchor (== 20089*86400)
+	Vector<double> st[6];                        // Vector<double>(6) would be SIX ZEROS
+	for (int j = 0; j < 6; j++)
+		st[j].SetCount(seconds);
+	{
+		long long tick = 2140477;
+		int sim_from = seconds / 2, sim_to = seconds / 2 + 500;    // sim block mid-tape
+		for (int k = 0; k < seconds; k++) {
+			tick += (long long)((k * 2246822519u) % 11u) - 5;
+			bool thin = (k % 17) == 16;                             // deterministic thin grid
+			// ALL price payloads built in INTEGER-TICK space then divided once:
+			// float-space compositions like (tick/1e5)-0.00003 land ULPs away
+			// from (tick-3)/1e5 and break bit-exact round-trip comparisons
+			// (first instrumented run's "value drift" FAIL was this fixture bug).
+			st[0][k] = thin ? 0.0 : (double)tick        / 100000.0;
+			st[1][k] = thin ? 0.0 : (double)(tick - 3) / 100000.0;
+			st[2][k] = thin ? 0.0 : (double)(tick + 2) / 100000.0;
+			st[3][k] = thin ? 0.0 : 2.0                 / 100000.0;
+			st[4][k] = (double)(t0 + k);
+			st[5][k] = thin ? 0.0 : 1.0 + (k % 4);
+		}
+	}
+	audit << "# goldens done (checks=" << IntStr(checks) << " fails=" << IntStr(fails) << ")\n";
+	audit.Flush();
+	String src_dir = SubM1DirOf("", "weltrade", "DERIVESRC", 1);
+	{
+		CacheRowWriter w(src_dir, CreateBitmapVarintCodec(), 100000, "S1DERIVE-SRC");
+		ASSERT(w.ok);
+		for (int k = 0; k < seconds; k++)
+			w.Add(st[0][k], st[1][k], st[2][k], st[3][k], st[4][k], st[5][k]);
+		w.Flush();
+	}
+	{   // provenance with the sim block stamped code 8
+		Prov::Writer pw;
+		int sim_from = seconds / 2, sim_to = sim_from + 500;
+		for (int k = 0; k < seconds; k++) {
+			if ((k % 17) == 16)       pw.Add(PROV_EMPTY);
+			else if (k >= sim_from && k < sim_to) pw.Add(PROV_S1_SIMULATED);
+			else                      pw.Add(PROV_S1_REAL_TICK);
+		}
+		SD_CHECK(pw.Save(src_dir), "source prov save failed");
+	}
+	// Read back through the REAL readers (col4 raw fixed-width: no sidecar).
+	Vector<double> rt[6];
+	bool reads_ok = true;
+	for (int j = 0; j < 6; j++) {
+		String f = AppendFileName(src_dir, Format("%d-%d-%d.bin", 0, j, 0));
+		if (j == 4) {
+			FileIn in(f);
+			if (!in.IsOpen() || in.GetSize() != (int64)seconds * 8) { reads_ok = false; break; }
+			rt[4].SetCount(seconds);
+			if (in.Get(rt[4].Begin(), seconds * 8) != seconds * 8) { reads_ok = false; break; }
+		}
+		else if (!ReadV2All(f, rt[j])) { reads_ok = false; break; }
+	}
+	SD_CHECK(reads_ok, "source read-back failed");
+	audit << "# corpus persisted + read back (checks=" << IntStr(checks) << " fails=" << IntStr(fails) << ")\n";
+	audit.Flush();
+	if (reads_ok) {
+		bool exact = true;
+		for (int j = 0; j < 6 && exact; j++)
+			for (int k = 0; k < seconds; k++)
+				if (rt[j][k] != st[j][k]) { exact = false; break; }
+		SD_CHECK(exact, "source round-trip value drift");
+		// Day stamps present in source get passthrough-tested per derived dir.
+		Vector<long long> src_days = S1DayCrossings(t0, t0 + seconds - 1, 0);
+		SD_CHECK(!src_days.IsEmpty(), "corpus crossed no midnight (fixture too short)");
+		SD_CHECK(WriteDayStamps(src_dir, src_days), "source daystamp write failed");
+
+		// Expand the persisted RLE provenance back to a per-row code vector --
+		// exactly what a real consumer of the store would do before folding.
+		Vector<byte> codes;
+		{
+			Vector<Prov::Run> runs;
+			int nrows = -1;
+			String census;
+			SD_CHECK(Prov::Load(src_dir, runs, nrows, census) && nrows == seconds,
+			         "source prov reload failed/short");
+			codes.SetCount(seconds);
+			int w = 0;
+			for (int i = 0; i < runs.GetCount() && w < seconds; i++)
+				for (int c = 0; c < runs[i].count && w < seconds; c++)
+					codes[w++] = runs[i].code;
+			SD_CHECK(w == seconds, "prov expansion short");
+		}
+
+		static const int grans[3] = { 5, 15, 30 };
+		for (int gi = 0; gi < 3; gi++) {
+			int gran = grans[gi];
+			Vector<S1AggRow> agg;
+			String why;
+			audit << "# fold begin gran=" << IntStr(gran) << "\n";
+			audit.Flush();
+			SD_CHECK(FoldS1Columns(rt[4], rt[0], rt[1], rt[2], rt[3], rt[5], codes, gran, agg, why),
+			         "corpus fold gran=" + IntStr(gran) + " refused: " + why);
+			audit << "# fold done gran=" << IntStr(gran) << " rows=" << IntStr(agg.GetCount()) << "\n";
+			audit.Flush();
+			if (!agg.IsEmpty()) {
+				// Structural: aligned, gap-free, exact bucket count.
+				long long expect_n = ((long long)(seconds - 1)) / gran + 1;
+				SD_CHECK(agg.GetCount() == (int)expect_n,
+				         "gran=" + IntStr(gran) + " bucket count " + IntStr(agg.GetCount()));
+				bool shape_ok = true;
+				for (int i = 0; shape_ok && i < agg.GetCount(); i++)
+					if (agg[i].t % gran != 0 || (i && agg[i].t - agg[i - 1].t != gran))
+						shape_ok = false;
+				SD_CHECK(shape_ok, "gran=" + IntStr(gran) + " buckets not aligned/contiguous");
+
+				// INDEPENDENT rescan verification -- single-pass PUSH computation
+				// (bucket index derived directly from each row's epoch via
+				// (t - b0)/gran, accumulated into a fresh expectation array), a
+				// different algorithmic shape than the fold's pull-walk state
+				// machine. First version was an O(buckets x seconds) per-bucket
+				// range scan -- ~2.5e9 iterations at gran 5 on 90k rows; killed
+				// for cost AND because the run died before flushing anything.
+				long long b0 = agg[0].t;
+				Vector<S1AggRow> exp_rows;
+				exp_rows.SetCount(agg.GetCount());
+				for (int i = 0; i < agg.GetCount(); i++) {
+					exp_rows[i].t = agg[i].t;
+					exp_rows[i].has_data = false;
+					exp_rows[i].prov = PROV_EMPTY;
+					exp_rows[i].o = exp_rows[i].l = exp_rows[i].h = exp_rows[i].sprd = exp_rows[i].n = 0.0;
+				}
+				// NB: Vector<int>(n) does NOT value-init in this fork -- every
+				// tally cell MUST be zeroed by hand or junk counts fabricate
+				// phantom SIM buckets (first instrumented run's lone mismatch).
+				Vector<int> exp_sim(exp_rows.GetCount());
+				for (int i = 0; i < exp_sim.GetCount(); i++)
+					exp_sim[i] = 0;
+				for (int k = 0; k < seconds; k++) {
+					if (codes[k] == PROV_EMPTY || rt[5][k] <= 0.0)
+						continue;                       // not data-bearing
+					long long bi = ((long long)rt[4][k] - b0) / gran;
+					if (bi < 0 || bi >= exp_rows.GetCount())
+						continue;                       // defensive; alignment checked above
+					S1AggRow& e = exp_rows[(int)bi];
+					if (!e.has_data) {
+						e.o = rt[0][k]; e.l = rt[1][k]; e.h = rt[2][k];
+						e.has_data = true;
+					}
+					else {
+						if (rt[1][k] < e.l) e.l = rt[1][k];
+						if (rt[2][k] > e.h) e.h = rt[2][k];
+					}
+					if (rt[3][k] > 0.0) e.sprd = rt[3][k];
+					e.n += rt[5][k];
+					if (codes[k] == PROV_S1_SIMULATED)
+						exp_sim[(int)bi]++;
+				}
+				for (int i = 0; i < exp_rows.GetCount(); i++)
+					exp_rows[i].prov = !exp_rows[i].has_data ? (byte)PROV_EMPTY
+					                      : (exp_sim[i] > 0 ? (byte)PROV_S1_SIMULATED : (byte)PROV_S1_REAL_TICK);
+				int worst = -1;
+				for (int i = 0; worst < 0 && i < agg.GetCount(); i++)
+					if (agg[i].has_data != exp_rows[i].has_data || agg[i].o != exp_rows[i].o ||
+					    agg[i].l != exp_rows[i].l || agg[i].h != exp_rows[i].h ||
+					    agg[i].sprd != exp_rows[i].sprd || agg[i].n != exp_rows[i].n ||
+					    agg[i].prov != exp_rows[i].prov)
+						worst = i;
+				if (worst >= 0)
+					audit << "rescan mismatch at bucket " << IntStr(worst) << " t=" << IntStr(agg[worst].t)
+					      << " got(h=" << Format("%g", agg[worst].h) << " n=" << Format("%g", agg[worst].n)
+					      << " prov=" << IntStr(agg[worst].prov)
+					      << ") want(h=" << Format("%g", exp_rows[worst].h) << " n=" << Format("%g", exp_rows[worst].n)
+					      << " prov=" << IntStr(exp_rows[worst].prov) << ")\n";
+				SD_CHECK(worst < 0, "gran=" + IntStr(gran) + " rescan mismatch");
+
+				// Persist + reload through the REAL stack, then verify col0 and
+				// prov census end-to-end, plus daystamp passthrough equality.
+				String ddir = SubM1DirOf("", "weltrade", "DERIVESRC", gran);
+				SD_CHECK(S1DerivePersist(ddir, agg, audit),
+				        "derived persist failed (gran " + IntStr(gran) + ")");
+				String dfp = AppendFileName(ddir, Format("%d-%d-%d.bin", 0, 0, 0));
+				SD_CHECK(HasV2Index(dfp), "derived store missing sidecar (gran " + IntStr(gran) + ")");
+				Vector<double> dg;
+				bool rdk = ReadV2All(dfp, dg);
+				SD_CHECK(rdk && dg.GetCount() == agg.GetCount(),
+				        "derived read-back short (gran " + IntStr(gran) + ")");
+				bool derr = rdk && dg.GetCount() == agg.GetCount();   // bounds-guarded compare
+				for (int i = 0; derr && i < agg.GetCount(); i++)
+					if (dg[i] != agg[i].o) derr = false;
+				SD_CHECK(derr, "derived col0 drift (gran " + IntStr(gran) + ")");
+				Vector<Prov::Run> druns;
+				int dn = -1;
+				String dcensus;
+				SD_CHECK(Prov::Load(ddir, druns, dn, dcensus) && dn == agg.GetCount(),
+				         "derived prov reload failed (gran " + IntStr(gran) + ")");
+				audit << "derived prov [" << dcensus << "]\n";
+				SD_CHECK(WriteDayStamps(ddir, src_days), "derived daystamp write failed");
+				Vector<long long> dback;
+				SD_CHECK(LoadDayStamps(ddir, dback) && dback.GetCount() == src_days.GetCount(),
+				         "daystamp passthrough failed (gran " + IntStr(gran) + ")");
+			}
+		}
+	}
+
+	String verdict = fails == 0 ? "PASS" : "FAIL";
+	audit << "S1DERIVE final: checks=" << IntStr(checks) << " fails=" << IntStr(fails)
+	      << " -> " << verdict << "\n";
+	audit.Close();
+	String sum = "S1DERIVE checks=" + IntStr(checks) + " fails=" + IntStr(fails) + " -> " + verdict;
+	Cout() << sum << "\n";
+	ReleaseLog(sum);
+#undef SD_CHECK
+}
+
 } // namespace Overlook

@@ -62,9 +62,21 @@ bool ReadVarInt(BlobCursor& cur, int64& out) {
 Vector<CodecRegistry::Entry> CodecRegistry::s_entries;
 
 void CodecRegistry::Register(unsigned tag, const String& name, ColumnCodec* codec) {
-	for (int i = 0; i < s_entries.GetCount(); i++)
-		if (s_entries[i].tag == tag || s_entries[i].name == name)
+	for (int i = 0; i < s_entries.GetCount(); i++) {
+		bool tag_hit  = (s_entries[i].tag == tag);
+		bool name_hit = (s_entries[i].name == name);
+		if (tag_hit || name_hit) {
+			// Idempotent re-registration of the SAME instance is a silent no-op:
+			// the Create*Codec factories hand out permanent function-static
+			// instances and re-register on EVERY call, so any process building
+			// more than one store would die on its second factory call (P5 #29
+			// root cause: -s1derive fastfailed inside the codec factory with
+			// zero trail past the call site). Genuine conflicts still refuse.
+			if (tag_hit && name_hit && s_entries[i].codec == codec)
+				return;
 			throw Exc("CodecRegistry: duplicate registration tag/name=" + name);
+		}
+	}
 	CodecRegistry::Entry e;
 	e.tag = tag; e.name = name; e.codec = codec;
 	s_entries.Add(e);

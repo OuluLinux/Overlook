@@ -4280,8 +4280,16 @@ bool OndemandFresh(int sym_id, int tf_id, long long cursor, long long tbytes) {
 
 } // anonymous namespace (ondemand helpers)
 
-static bool OndemandBuildSlotLocked(int sym_id, int tf_id, String& why) {
+static bool OndemandBuildSlotInner(int sym_id, int tf_id, String& why) {
 	why.Clear();
+
+	// Codec registry is populated lazily by writer-side factories only; a
+	// selection-time reader pass MUST bootstrap it or DecodeBlobAt's ByTag
+	// returns null for every scheme (same discipline as SeedSubm1Run /
+	// main.cpp writer setup -- the exact trap hit live on first -diag S5:
+	// daemon-written V2 columns refused with 'v2 decode failed').
+	CreateBitmapVarintCodec();
+	CreateHuffmanDeltaCodec();
 
 	// Import runs own cache building wholesale; materializing mid-import
 	// would fight the purge/re-export contract.
@@ -4370,36 +4378,53 @@ static bool OndemandBuildSlotLocked(int sym_id, int tf_id, String& why) {
 			return false;
 		}
 
-		// ---- read the six class-B columns through the real readers ----------
+		// ---- read the six class-B columns + prov THROUGH THE REAL READERS ---
+		// RETRY discipline: the daemon TRUNCATES and rewrites every store whole
+		// each pass (writer contract), so a read landing mid-pass sees an empty
+		// or ragged file. Three attempts with a short pause ride out that window
+		// instead of refusing on a transient state (observed live: first -diag
+		// S5 probe refused inside the rewrite window while the daemon ticked).
 		Vector<double> col[6];
 		int nrows = -1;
-		for (int j = 0; j < 6; j++) {
-			String cwhy;
-			int cn = SeedSubm1ReadColumn(AppendFileName(src_dir, Format("0-%d-0.bin", j)), col[j], cwhy);
-			if (cn < 0) {
-				why = "unreadable column " + Format("0-%d-0.bin", j) + ": " + cwhy;
-				return false;
-			}
-			if (j == 4)
-				nrows = cn;
-			else if (cn != nrows) {
-				why = Format("row-count mismatch col %d=%d vs time=%d", j, cn, nrows);
-				return false;
-			}
-		}
-		if (nrows <= 0) {
-			why = "empty S1 store";
-			return false;
-		}
-
-		// provenance -> per-row codes (fold rule D-P5-29-2 consumes these)
 		Vector<Prov::Run> runs;
-		int prov_rows = 0;
-		String prov_census;
-		if (!Prov::Load(src_dir, runs, prov_rows, prov_census) || prov_rows != nrows) {
-			why = "prov load failed/short for " + src_dir;
-			return false;
+		bool read_ok = false;
+		for (int attempt = 0; attempt < 3 && !read_ok; attempt++) {
+			if (attempt)
+				Thread::Sleep(400);
+			read_ok = true;
+			nrows = -1;
+			runs.Clear();
+			for (int j = 0; j < 6; j++) {
+				String cwhy;
+				int cn = SeedSubm1ReadColumn(AppendFileName(src_dir, Format("0-%d-0.bin", j)), col[j], cwhy);
+				if (cn < 0) {
+					why = "unreadable column " + Format("0-%d-0.bin", j) + ": " + cwhy;
+					read_ok = false;
+					break;
+				}
+				if (j == 4)
+					nrows = cn;
+				else if (nrows >= 0 && cn != nrows) {
+					why = Format("row-count mismatch col %d=%d vs time=%d", j, cn, nrows);
+					read_ok = false;
+					break;
+				}
+			}
+			if (read_ok && nrows <= 0) {
+				why = "empty S1 store";
+				read_ok = false;
+			}
+			if (read_ok) {
+				int prov_rows = 0;
+				String prov_census;
+				if (!Prov::Load(src_dir, runs, prov_rows, prov_census) || prov_rows != nrows) {
+					why = "prov load failed/short for " + src_dir;
+					read_ok = false;
+				}
+			}
 		}
+		if (!read_ok)
+			return false;
 		Vector<byte> row_codes;
 		row_codes.SetCount(nrows);
 		{
@@ -4458,15 +4483,9 @@ static bool OndemandBuildSlotLocked(int sym_id, int tf_id, String& why) {
 			return false;
 		}
 
-		if (!s_ondemand_audit) {
-			s_ondemand_audit = new FileOut(GetOverlookFile("s1ondemand.txt"));
-		}
-		FileOut* prev_rep = g_import_report;
-		g_import_report = (s_ondemand_audit && s_ondemand_audit->IsOpen()) ? s_ondemand_audit : nullptr;
 		ReportLn(Format("ONDEMAND OK sym=%s(%d) tf=%s gran=%d src=%s venue=%s rows=%d first=%lld last=%lld cursor=%lld tbytes=%lld",
 		          sym, sym_id, pname, gran, src_dir, venue, to_col.GetCount(),
 		          (long long)tt_col[0], (long long)tt_col[to_col.GetCount() - 1], cursor, tbytes));
-		g_import_report = prev_rep;
 
 		return true;
 	}
@@ -4474,6 +4493,29 @@ static bool OndemandBuildSlotLocked(int sym_id, int tf_id, String& why) {
 		why = "unexpected exception";
 		return false;
 	}
+}
+
+// Audited wrapper: EVERY outcome (OK inside Inner, refusal here) lands in
+// tmp\s1ondemand.txt. Release builds have no LOG output, so a refusal that
+// only reaches LOG is invisible -- and D12 demands named refusals regardless
+// of build flavour. Sink borrow happens under the caller's mutex.
+static bool OndemandBuildSlotLocked(int sym_id, int tf_id, String& why) {
+	if (!s_ondemand_audit)
+		s_ondemand_audit = new FileOut(GetOverlookFile("s1ondemand.txt"));
+	FileOut* prev_rep = g_import_report;
+	g_import_report = (s_ondemand_audit && s_ondemand_audit->IsOpen()) ? s_ondemand_audit : nullptr;
+
+	bool ok = OndemandBuildSlotInner(sym_id, tf_id, why);
+	if (!ok && why != "fresh") {
+		String symname = "?";
+		System& sysA = GetSystem();
+		if (sym_id >= 0 && sym_id < sysA.GetSymbolCount())
+			symname = sysA.GetSymbol(sym_id);
+		ReportLn(Format("ONDEMAND REFUSE sym=%s(%d) tf=%d : %s", symname, sym_id, tf_id, why));
+	}
+
+	g_import_report = prev_rep;
+	return ok;
 }
 
 bool EnsureSubMinuteSlotForTf(int sym_id, int tf_id, String& why) {

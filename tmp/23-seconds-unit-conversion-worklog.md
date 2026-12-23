@@ -382,3 +382,10 @@ binary; passes 197-206 verified mid-blocker, capture 29.5 MB growing).
 - Capture growth management once spans approach the 30d ceiling (rotation
   policy was explicitly deferred as future work).
 - Optional: re-run -seedsubm1 for AUDUSD view refresh per queued item 1 above.
+
+## On-demand S-granularity derivation - SHIPPED (Seppo: user-select computes then from S1)
+-, System::CreateCore hook: any sub-minute TF selection ensures its corecache slot via EnsureSubMinuteSlotForTf before Init/LoadCache. Fresh-slot rule: reuse when prov + cursor unchanged + every store time-col covers the cursor.
+-, Fold path: single S1 store -> FoldS1Columns -> SeedEmitTranslatedSlot emitter extracted from the seed sweep - byte-identical emit shape: raw f64 spans, template core.bin, prov re-emit, reload audit. Direct translate only for S1 itself.
+-, Bring-up caught three bugs: v1 decode fail = reader paths need CreateBitmapVarintCodec/CreateHuffmanDeltaCodec bootstrap before ByTag; false row-mismatch = nrows known at first column check so guard is nrows>=0 AND equality; refusals invisible in release = borrowed g_import_report sink audit to tmp/s1ondemand.txt per D12 discipline.
+-, EVIDENCE diag-s5-run4.log + tmp/s1ondemand.txt: ONDEMAND OK sym=EURUSD 46 tf=S5 gran=5 src=weltrade-EURUSD-S1 venue=weltrade rows=86071 first=1797638335 last=1798068685 cursor=29954106 tbytes=3442808; chart diag paints bars=86071 buffers open/low/high 1.06686..1.06777 latest-bar coherent. Daemon recording live underneath.
+-, Toolchain blocker solved en route: umk.exe wipe after external upp re-clone; generalist agent rebuilt via UppBootstrap rewrite - native Win32 branch, methods/MSVS26x64.bm with BUILDER=MSC26X64, lzma_stub_win.cpp - commit 5c75355 pushed. Chain self-heals from clean clone: bash build.sh then bin/uppbuilder.exe.

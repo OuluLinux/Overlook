@@ -257,3 +257,51 @@ the launch cwd; one mis-cwd'd run correctly reported bars=0 and was rerun):
   up already; only the vol/is_new semantics need translation decisions.
 - Teardown-idle residue after both diags killed per precedent; process table
   clean.
+
+## #28 daemon tail -- SHIPPED d842dcc, first real S1 tape recorded 2026-12-23
+
+Implementation (-s1rec daemon [poll_secs] [total_minutes=0=forever] [venue]):
+dedicated capture tmp\s1cap\askbid.bin through the public DownloadRemoteFile
+seam (offset-resume built in; shared GUI/spread tmp\askbid.bin NEVER touched --
+isolation proven by mtime after live runs), whole-capture per-symbol re-fold +
+whole-store rewrite each pass (writer truncates on Open -- documented
+idempotence contract), rec_cursor gates NEW-record accounting only (truncated
+capture resets to 0), venue-local daystamps via LIVE bridge offset with
+cross-pass dedup beyond newest stamp, 30d span ceiling logs-and-skips, and
+connection loss degrades to logged refold passes from the local capture --
+observed live: mt=DOWN passes still persisted 113 stores correctly (pass 12),
+never process death. RPC warm-up takes several minutes: passes 1-7 reported
+mt=DOWN before the handshake settled; pass 8 connected and processed all 113
+symbols (27,512,264 bytes fetched, 1,058,164 quote records parsed).
+
+### Fold completeness bug caught PRE-SHIP (fixed same session)
+
+First smoke wrote EURUSD rows=205,031 against a true capture span of 411,862 s
+(Dec 18 23:58Z .. Dec 23 18:23Z, verified by direct byte scan). Root cause:
+hourly batch folding -- FoldTickSourceFeed fills gaps WITHIN its input, but
+the ~57 h weekend silence BETWEEN batches vanished silently instead of being
+emitted as PROV_EMPTY thin seconds (D5 violation hiding in plain sight; the
+day-crossing stamps proved the crossings saw the full span while the fold did
+not). Fix: one contiguous FoldTickSourceFeed call per symbol (RAM non-issue --
+parsed capture already fully resident); audit line gained span= metric so
+rows==span+1 is an operator-visible completeness alarm. Re-verified: 1,356/
+1,356 symbol lines exact across 12 passes (113 syms x 12), daystamp dedup held
+(EURUSD n=8 stable, no pile-up), checks=9492 fails=0 PASS. Rows total grew
+14.2M -> 21.9M exactly by the reclaimed dead-air seconds.
+
+### Daystamp forensics note
+
+EURUSD-S1/daystamp.bin carries 3 stale Jan-2025 stamps from the SubM1Store
+selftest triple (t0, t0+86400, t0+5*86400+3600 at SubM1Store.cpp:205-207) that
+ran into the real dir name earlier. Harmless for binary-search consumers but
+flagged under queued item 3 (bench fixture rename): selftest dirs should never
+share names with production stores. The 5 daemon stamps (Dec 19-23 venue-local
+midnights, off_h=-2) are arithmetically exact.
+
+### Remaining before "always-on" is declared done
+
+- Detached/persistent launch story (start-menu shortcut or scheduled task);
+  current sessions end with the console.
+- Capture growth management once spans approach the 30d ceiling (rotation
+  policy was explicitly deferred as future work).
+- Optional: re-run -seedsubm1 for AUDUSD view refresh per queued item 1 above.

@@ -4,11 +4,12 @@
 
 **Scope:** root of `OuluLinux/Overlook` and all subpackages.
 
-## Branch model (2026-12-20 reconstruction)
+## Branch model (single branch: `master`)
 
-- `master` = the untouched public archive of the original messy history (683 commits). Never rewrite, never force-push. Safety net: bundle `overlook-archive-2026-12-20.bundle` beside the checkout; local tag `archive/pre-tidy-2026-12-20`.
-- `main` = reconstructed tidy history: date-stamped commits staged from the cleaned tree, preserving the original author/committer dates of each era (timeline preservation is a hard requirement — the early dates prove pre-LLM-craze authorship); real-dated development commits follow the reconstruction. All new development happens on `main`.
-- Pushing anything to origin, switching the GitHub default branch, or releasing: reserved to the repository owner's explicit decision.
+- `master` is the ONE branch. Since 2026-12-23 it carries the reconstructed tidy history (date-stamped commits staged from the cleaned tree on 2026-12-20, preserving the original author/committer dates of each era — timeline preservation is a hard requirement, the early dates prove pre-LLM-craze authorship), followed by real-dated development commits. All new development happens on `master`.
+- The original untouched messy history (683 commits) is preserved by the tag `archive/pre-tidy-2026-12-20` (pushed to origin 2026-12-23) and the bundle snapshot `overlook-archive-2026-12-20.bundle` beside the checkout. Never rewrite or force-push the tag; treat it as immutable.
+- History note: the tidy work originally lived on a separate `main` while `master` held the archive; per the owner's decision (2026-12-23) `master` was moved to the tidy tip and `main` deleted — one branch only.
+- Pushing anything to origin, changing the GitHub default branch, or releasing: reserved to the repository owner's explicit decision.
 
 ## Architecture notes
 

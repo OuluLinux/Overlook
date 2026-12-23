@@ -48,23 +48,54 @@ INI_INT(email_port, 0, "Email port");
 
 
 
+static String ResolveHstDir(const String& arg); // defined below; used by the CLI merge phase
+
 struct LoaderWindow : public TopWindow {
 	typedef LoaderWindow CLASSNAME;
 	ImageCtrl img;
+	// NOTE: qualified -- Overlook::Label (Common.h signal-label struct) shadows
+	// the CtrlLib Label control under `using namespace Overlook`.
+	Upp::ProgressIndicator bar;
+	Upp::Label lbl;
 	bool fail = false, finished = false;
-	
+
+	// CLI staging flags: when cli_stages is set the loader thread continues
+	// past System::Init into the batch phases (download / -import / -merge)
+	// WHILE this window stays visible, so the progress bar and label reflect
+	// real work instead of vanishing before the import starts. The phase
+	// inputs mirror main()'s locals; copied in before Start().
+	bool cli_stages = false;
+	String dl_filter;      // -dlsymbol subset for the histdata.com downloader
+	bool do_merge = false; // -merge phase selector
+	String merge_dir;      // -merge [<dir>] override
+	int merge_sym = -1;    // -mergesym <id> restriction
+	bool cli_done = false; // set by the worker when the CLI phases completed
+
 	LoaderWindow() {
 		FrameLess();
-		Add(img.SizePos());
 		SetRect(0,0,640,400);
 		Title("Overlook Loader");
 		Icon(OverlookImg::icon());
 		img.SetImage(OverlookImg::overlook());
+		bar.Set(0, 100);
+		lbl.SetText("Starting...");
+		lbl.SetAlign(ALIGN_CENTER);
+		// Layout (Seppo 2026-12-23): image fills the upper area; status label
+		// centered directly above a FULL-WIDTH progress bar flush at the bottom.
+		Add(img.VSizePos(0, 46).HSizePos());
+		Add(lbl.BottomPos(22, 22).HSizePos());
+		Add(bar.BottomPos(2, 18).HSizePos());
 	}
-	
+
+	void ApplyStatus(int done, int total, const String& text) {
+		if (total > 0)
+			bar.Set(Clamp(done, 0, total), total);
+		lbl.SetText(text);
+	}
+
 	void Start() {
 		Thread::Start([=] {
-			
+
 			if (Config::wait_mt4) {
 				MetaTrader& mt = GetMetaTrader();
 				while (true) {
@@ -77,7 +108,7 @@ struct LoaderWindow : public TopWindow {
 					}
 				}
 			}
-			
+
 			try {
 				GetSystem().Init();
 			}
@@ -93,14 +124,92 @@ struct LoaderWindow : public TopWindow {
 				PromptOK("Unknown error");
 				fail = true;
 			}
-			
+
+			if (!fail && cli_stages) {
+				try {
+					if (Config::import_data) {
+						// -internetdata 1 refreshes data/<SYMBOL>/*.zip from
+						// histdata.com before the import consumes them
+						// (resume-safe: existing zips skip).
+						if (Config::use_internet_m1_data) {
+							HistDataDownloader dl;
+							dl.SetFilter(dl_filter);
+							dl.DownloadAll();
+						}
+						HistoricalDataImport hdi;
+						hdi.Import();
+						// Explicit subsystem shutdown, same as the old main-thread
+						// batch path: returning from GUI_APP_MAIN without Deinit
+						// leaves System's job threads running and the process hangs
+						// in at-exit thread joins.
+						GetSystem().Deinit();
+						Thread::ShutdownThreads();
+						// Forced exit instead of `return`: the post-main teardown
+						// zone stalls indefinitely at full scale while every byte
+						// is already persisted (2026-12-21 exit-hang debugging;
+						// root cause stays open). Letting the OS reclaim the
+						// process skips teardown this batch run does not need.
+						ExitProcess(0);
+					}
+					if (do_merge) {
+						// Phase P3: overlay MT4 terminal .hst M1 history onto the
+						// imported caches (histdata > server > staircase precedence,
+						// prov restamped, touched aggregate TFs rebuilt with
+						// AGG_MIXED reclassification). Completion signal is
+						// MERGE FINISH in tmp\merge-report.txt.
+						HistoricalDataImport hdi;
+						hdi.MergeServerHistory(ResolveHstDir(merge_dir), merge_sym);
+						GetSystem().Deinit();
+						Thread::ShutdownThreads();
+					}
+					else if (Config::use_internet_m1_data) {
+						// Download-only mode: -internetdata 1 without -import just
+						// fetches zips.
+						HistDataDownloader dl;
+						dl.SetFilter(dl_filter);
+						dl.DownloadAll();
+						GetSystem().Deinit();
+						Thread::ShutdownThreads();
+					}
+					cli_done = true;
+				}
+				catch (::Overlook::UserExc e) {
+					PromptOK(e);
+					fail = true;
+				}
+				catch (Exc e) {
+					PromptOK(e);
+					fail = true;
+				}
+				catch (...) {
+					PromptOK("Unknown error");
+					fail = true;
+				}
+			}
+
 			finished = true;
 			PostCallback(THISBACK(Close0));
 		});
 	}
-	
+
 	void Close0() {Close();}
 };
+
+// Bridge between headless pipeline code (HistoricalData.cpp download/export
+// loops) and the loader window: registered by main() while the loader lives;
+// null otherwise, making every call a cheap no-op (headless harness modes
+// never register a window). Calls arrive from worker/import threads; Ctrl's
+// Execute marshals the update onto the UI thread.
+static LoaderWindow *g_loader_window = nullptr;
+
+void LoaderProgress(int done, int total, const String& text) {
+	LoaderWindow* w = g_loader_window;
+	if (!w)
+		return;
+	// Values captured by value (incl. the String copy) -- the queued callback
+	// runs on the UI thread while Run()'s event loop pumps it.
+	w->PostCallback([=] { w->ApplyStatus(done, total, text); });
+}
 
 void GenerateNets() {
 	for(int i = 0; i < 10; i++) {
@@ -1179,61 +1288,26 @@ GUI_APP_MAIN {
 
 	{
 		LoaderWindow loader;
+		// Batch modes (-import / -merge / download-only) run their phases
+		// INSIDE the loader thread so the progress bar/label stay visible for
+		// the whole run; the window closes (or ExitProcess takes over for
+		// -import) only when the work is done. GUI launches keep the legacy
+		// init-only behavior exactly.
+		loader.cli_stages = (Config::import_data || mergemode || Config::use_internet_m1_data);
+		loader.dl_filter = dl_symbols;
+		loader.do_merge = mergemode;
+		loader.merge_dir = merge_dir;
+		loader.merge_sym = merge_sym;
+		g_loader_window = &loader;
 		loader.Start();
 		loader.Run();
 		while (!loader.finished) Sleep(100);
+		g_loader_window = nullptr;
 		if (loader.fail) return;
-		
-		if (Config::import_data) {
-			// -internetdata 1 refreshes data/<SYMBOL>/*.zip from histdata.com
-			// before the import consumes them (resume-safe: existing zips skip).
-			if (Config::use_internet_m1_data) {
-				HistDataDownloader dl;
-				dl.SetFilter(dl_symbols);
-				dl.DownloadAll();
-			}
-			HistoricalDataImport hdi;
-			hdi.Import();
-			// CLI modes must shut subsystems down explicitly: returning from
-			// GUI_APP_MAIN without Deinit leaves System's job threads running
-			// and the process hangs in at-exit thread joins.
-			GetSystem().Deinit();
-			Thread::ShutdownThreads();
-			// Forced exit instead of `return`: at full 21-pair scale the
-			// post-main runtime-teardown zone (remaining static destructors /
-			// DllMain detaches -- everything BEFORE this point completed,
-			// verified phase-by-phase during 2026-12-21 exit-hang debugging)
-			// blocks indefinitely with zero CPU, while small runs tear down
-			// fine. By here every byte is persisted and reload-verified, the
-			// import report is closed, and all threads are joined, so letting
-			// the OS reclaim the process skips teardown this batch run does
-			// not need. Root cause of the teardown stall stays open.
-			ExitProcess(0);
-		}
-
-		// Phase P3: overlay MT4 terminal .hst M1 history onto the imported
-		// caches (histdata > server > staircase precedence, prov restamped,
-		// touched aggregate TFs rebuilt with AGG_MIXED reclassification).
-		// Needs the initialized System/MetaTrader symbol tables for mapping,
-		// so it runs after the loader like -import does. Completion signal is
-		// MERGE FINISH in tmp\merge-report.txt (exit-idle family still open).
-		if (mergemode) {
-			HistoricalDataImport hdi;
-			hdi.MergeServerHistory(ResolveHstDir(merge_dir), merge_sym);
-			GetSystem().Deinit();
-			Thread::ShutdownThreads();
-			return;
-		}
-
-		// Download-only mode: -internetdata 1 without -import just fetches zips.
-		if (Config::use_internet_m1_data) {
-			HistDataDownloader dl;
-			dl.SetFilter(dl_symbols);
-			dl.DownloadAll();
-			GetSystem().Deinit();
-			Thread::ShutdownThreads();
-			return;
-		}
+		// -import exits the process itself (teardown-stall workaround inside
+		// the worker); -merge and download-only finish inside the worker too
+		// (Deinit + ShutdownThreads ran there) -- nothing left to do here.
+		if (loader.cli_done) return;
 
 		// TEMP(diag): headless chart render diagnostic; writes rects file then exits.
 		if (!diag_spec.IsEmpty()) {

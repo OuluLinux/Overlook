@@ -76,6 +76,12 @@ extern Upp::IniString email_server;
 extern Upp::IniInt email_port;
 }
 
+// Loader-window progress bridge (implemented in main.cpp's GUI section).
+// Headless pipeline code calls this from worker/import threads to drive the
+// splash window's progress bar + label; it is a cheap no-op while no loader
+// window is registered (every CLI harness mode stays unaffected).
+void LoaderProgress(int done, int total, const Upp::String& text);
+
 namespace Overlook {
 using namespace Upp;
 

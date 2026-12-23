@@ -10,7 +10,7 @@ namespace Overlook {
 // Vector<> -- for the recency table (fork Vector demands trivially-relocatable
 // elements), IntStr64 for 64-bit formatting, manual swaps in sorts. Lock
 // discipline mirrors ScratchStore: g_ind_lock guards the touch table + scan
-// mutations; TouchStampOf/ScanManifests run only under that lock or
+// mutations; ManTouchStampOf/ScanManifests run only under that lock or
 // single-threaded (harness).
 // ---------------------------------------------------------------------------
 
@@ -24,15 +24,15 @@ struct ManTouch {
 	String path;
 	int64  last_seq;
 };
-static Array<ManTouch> g_touches;
+static Array<ManTouch> g_man_touches;
 
 static void TouchManifest(const String& path) {
 	g_ind_lock.Enter();
 	int64 now = ++g_ind_seq;
 	bool found = false;
-	for (int i = 0; i < g_touches.GetCount(); i++) {
-		if (g_touches[i].path == path) {
-			g_touches[i].last_seq = now;
+	for (int i = 0; i < g_man_touches.GetCount(); i++) {
+		if (g_man_touches[i].path == path) {
+			g_man_touches[i].last_seq = now;
 			found = true;
 			break;
 		}
@@ -41,16 +41,16 @@ static void TouchManifest(const String& path) {
 		ManTouch t;
 		t.path = path;
 		t.last_seq = now;
-		g_touches.Add(t);
+		g_man_touches.Add(t);
 	}
 	g_ind_lock.Leave();
 }
 
-static int64 TouchStampOf(const String& path) {   // caller holds g_ind_lock
+static int64 ManTouchStampOf(const String& path) {   // caller holds g_ind_lock
 	int64 stamp = 0;   // unknown (restart-discovered) ages out FIRST
-	for (int i = 0; i < g_touches.GetCount(); i++)
-		if (g_touches[i].path == path) {
-			stamp = g_touches[i].last_seq;
+	for (int i = 0; i < g_man_touches.GetCount(); i++)
+		if (g_man_touches[i].path == path) {
+			stamp = g_man_touches[i].last_seq;
 			break;
 		}
 	return stamp;
@@ -58,7 +58,10 @@ static int64 TouchStampOf(const String& path) {   // caller holds g_ind_lock
 
 // LE scalar helpers (internal linkage; deliberate duplication of the tiny
 // ScratchStore equivalents rather than a shared util -- house rule: three
-// similar lines beat a premature abstraction).
+// similar lines beat a premature abstraction). Names carry the Man-prefix
+// because uppbuilder's BLITZ unity path concatenates every package .cpp into
+// ONE translation unit: file-scope names must be unique package-wide or the
+// unity compile dies with C2371 redefinitions (hit 2026-12-23, p6-build-1).
 static void ImgPutU32(Vector<unsigned char>& img, uint32 v) {
 	for (int i = 0; i < 4; i++)
 		img.Add((unsigned char)((v >> (8 * i)) & 0xFF));
@@ -68,10 +71,10 @@ static void ImgPutI64(Vector<unsigned char>& img, int64 v) {
 	for (int i = 0; i < 8; i++)
 		img.Add((unsigned char)((u >> (8 * i)) & 0xFF));
 }
-static uint32 BufGetU32(const unsigned char* b) {
+static uint32 ManBufGetU32(const unsigned char* b) {
 	return (uint32)b[0] | ((uint32)b[1] << 8) | ((uint32)b[2] << 16) | ((uint32)b[3] << 24);
 }
-static int64 BufGetI64(const unsigned char* b) {
+static int64 ManBufGetI64(const unsigned char* b) {
 	uint64 u = 0;
 	for (int i = 0; i < 8; i++)
 		u |= ((uint64)b[i]) << (8 * i);
@@ -113,7 +116,7 @@ bool IndCache::ValidateKey(const String& key, String& why) {
 	return true;
 }
 
-static String KeyDirRealized(const String& key) {
+static String ManKeyDirRealized(const String& key) {
 	String dir = AppendFileName(IndCache::RootDir(), key);
 	RealizeDirectory(dir);
 	return dir;
@@ -138,7 +141,7 @@ bool IndCache::StampManifest(const String& key, const Meta& meta, String& why) {
 	ImgPutI64(img, meta.watermark);
 	ImgPutI64(img, meta.restamp);
 	ImgPutU32(img, (uint32)meta.demander);
-	String path = AppendFileName(KeyDirRealized(key), kManifestName);
+	String path = AppendFileName(ManKeyDirRealized(key), kManifestName);
 	FileOut out(path);
 	if (!out.IsOpen()) {
 		why = "cannot open manifest " + path;
@@ -172,13 +175,13 @@ static bool ParseManifest(const String& path, IndCache::Meta& meta, String& why)
 		why = "corrupt: bad magic";
 		return false;
 	}
-	if (BufGetU32(hdr + 4) != 1) {
-		why = "corrupt: unsupported version " + IntStr(BufGetU32(hdr + 4));
+	if (ManBufGetU32(hdr + 4) != 1) {
+		why = "corrupt: unsupported version " + IntStr(ManBufGetU32(hdr + 4));
 		return false;
 	}
-	meta.watermark = BufGetI64(hdr + 8);
-	meta.restamp   = BufGetI64(hdr + 16);
-	meta.demander  = (int)BufGetU32(hdr + 24);
+	meta.watermark = ManBufGetI64(hdr + 8);
+	meta.restamp   = ManBufGetI64(hdr + 16);
+	meta.demander  = (int)ManBufGetU32(hdr + 24);
 	if (meta.demander != IndCache::IDC_AUTOMATED && meta.demander != IndCache::IDC_HUMAN) {
 		why = "corrupt: unknown demander class " + IntStr(meta.demander);
 		return false;
@@ -316,7 +319,7 @@ int64 IndCache::Sweep(int64 max_bytes) {
 		else {
 			ev.demander = IDC_AUTOMATED;   // corrupt => first to die
 		}
-		ev.last_seq = TouchStampOf(paths[i]);
+		ev.last_seq = ManTouchStampOf(paths[i]);
 		views.Add(ev);
 	}
 	Array<int> order;

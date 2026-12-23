@@ -109,6 +109,14 @@ void HistoricalDataImport::Import() {
 
 	InitTfPeriods();
 
+	// Pre-count symbol folders so the loader window can show a REAL total
+	// (cheap directory pass; the parsing sweep below then reports per folder).
+	int dir_folders = 0;
+	{
+		FindFile fc(AppendFileName(data_dir, "*"));
+		while (fc) { if (fc.IsFolder()) dir_folders++; fc.Next(); }
+	}
+
 	int folders = 0, zips = 0;
 	FindFile ff(AppendFileName(data_dir, "*"));
 	while (ff) {
@@ -120,6 +128,7 @@ void HistoricalDataImport::Import() {
 			cur_sym = sym_name;
 			cur_ticks.Clear();
 
+			LoaderProgress(folders - 1, dir_folders, "Parsing " + sym_name + " zips...");
 			FindFile fzip(AppendFileName(sym_dir, "*.zip"));
 			while (fzip) {
 				zips++;
@@ -129,6 +138,7 @@ void HistoricalDataImport::Import() {
 			FinalizeSymbol();
 			if (!cur_ticks.IsEmpty())
 				symbols.Add(cur_sym);
+			LoaderProgress(folders, dir_folders, "Staged " + sym_name);
 			ReportLn("FOLDER " + sym_name + ": processed so far zips=" + IntStr(zips)
 			         + " pairs_staged=" + IntStr(symbols.GetCount()));
 		}
@@ -1639,6 +1649,7 @@ void HistoricalDataImport::ExportToCache() {
 	System& sys = GetSystem();
 	int mapped = 0, skipped = 0;
 	ReportLn("EXPORT START pairs=" + IntStr(symbols.GetCount()));
+	LoaderProgress(0, symbols.GetCount(), "Purging old cache tree...");
 
 	try {
 	// Fresh-slate purge: CreateCore -> LoadCache would eagerly slurp every
@@ -1677,6 +1688,7 @@ void HistoricalDataImport::ExportToCache() {
 	// (pre-sorted by FinalizeSymbol, so ordering glitches are already dead).
 	for (int i = 0; i < symbols.GetCount(); i++) {
 		const String& name = symbols[i];
+		LoaderProgress(i, symbols.GetCount(), name + ": filling M1 cache...");
 		String tpath = TicksPath(name);
 		int64 total_ticks = 0;
 		{
@@ -1856,6 +1868,8 @@ void HistoricalDataImport::ExportToCache() {
 			TfPeriod& tp = tf_periods[k];
 			int tfi = tp.tfi;
 			int mins = tp.mins;
+			LoaderProgress(k, tf_periods.GetCount(),
+			               "Deriving aggregate TFs: " + tp.name + "...");
 
 			Vector<Time> grid_sorted = tp.grid.PickKeys();
 			Sort(grid_sorted);
@@ -3457,36 +3471,58 @@ void HistDataDownloader::DownloadAll() {
 	}
 
 	Cout() << "HistData: sweeping " << syms.GetCount() << " symbol(s)\n";
+
+	// Harvest every year list UP FRONT so the loader window can show a REAL
+	// total instead of an ever-growing guess (one listing page per symbol;
+	// the download pass below then makes no further listing requests).
+	Vector<int> all_years;
+	Vector<int> sym_begin(syms.GetCount() + 1);
+	for (int i = 0; i < syms.GetCount(); i++) {
+		sym_begin[i] = all_years.GetCount();
+		Cout() << "HistData: " << syms[i] << " -- listing available years...\n";
+		Vector<int> years = ListYears(syms[i]);
+		if (years.IsEmpty())
+			Cout() << "HistData: " << syms[i] << " -- no year list found, skipping\n";
+		for (int j = 0; j < years.GetCount(); j++)
+			all_years.Add(years[j]);
+	}
+	sym_begin[syms.GetCount()] = all_years.GetCount();
+
 	int saved = 0, skipped = 0, unavailable = 0, failed = 0;
+	int done = 0;
+	int total = all_years.GetCount();
+	LoaderProgress(0, total, "Downloading M1 zips: 0/" + IntStr(total));
 
 	for (int i = 0; i < syms.GetCount(); i++) {
 		const String& sym = syms[i];
-		Cout() << "HistData: " << sym << " -- listing available years...\n";
-		Vector<int> years = ListYears(sym);
-		if (years.IsEmpty()) {
-			Cout() << "HistData: " << sym << " -- no year list found, skipping\n";
-			continue;
-		}
-
-		for (int j = 0; j < years.GetCount(); j++) {
+		for (int k = sym_begin[i]; k < sym_begin[i + 1]; k++) {
+			int year = all_years[k];
+			String stage = sym + " " + IntStr(year) + ": ";
+			LoaderProgress(done, total, stage + "fetching...");
 			// Politeness pause only between years that actually hit the network
 			// for a zip; skips and server-side absences are cheap by comparison.
-			switch (DownloadYear(sym, years[j])) {
+			switch (DownloadYear(sym, year)) {
 			case HIST_DL_SAVED:
 				saved++;
+				stage += "saved";
 				Sleep(DOWNLOAD_DELAY_MS + Random(1500));
 				break;
 			case HIST_DL_SKIPPED:
 				skipped++;
+				stage += "already present";
 				break;
 			case HIST_DL_UNAVAILABLE:
 				unavailable++; // histdata.com simply does not offer this year
+				stage += "not offered";
 				break;
 			case HIST_DL_FAILED:
 				failed++;      // real transport/rejection problem -- worth a re-run
+				stage += "FAILED";
 				Sleep(DOWNLOAD_RETRY_MS[2]);
 				break;
 			}
+			done++;
+			LoaderProgress(done, total, stage + " (" + IntStr(done) + "/" + IntStr(total) + ")");
 		}
 	}
 

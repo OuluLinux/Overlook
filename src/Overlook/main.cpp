@@ -7,6 +7,7 @@
 #include "SubM1Rec.h"        // storage-v2 P5 #28: -s1rec recorder fold/persist
 #include "ScratchStore.h"    // storage-v2 P6 #30/#31: -winpolicy / -scratchbench verification
 #include "IndCache.h"        // storage-v2 P7 #32: -indcache validity-semantics verification
+#include "OrderRouter.h"     // storage-v2 P8 #33: -orderroute routing-policy verification
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -896,6 +897,8 @@ GUI_APP_MAIN {
 	Vector<String> scratchbench_tokens; // optional tokens (accepted, currently unused)
 	bool indcachemode = false;     // -indcache indicator-validity semantics verification (P7 #32)
 	Vector<String> indcache_tokens; // optional tokens (accepted, currently unused)
+	bool orderroutemode = false;  // -orderroute order-routing policy verification (P8 #33)
+	Vector<String> orderroute_tokens; // optional tokens (accepted, currently unused)
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -985,6 +988,12 @@ GUI_APP_MAIN {
 			indcachemode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				indcache_tokens.Add(args[j]);
+		}
+		// -orderroute optional tokens, same collection pattern (unused for now)
+		if (args[i] == "-orderroute") {
+			orderroutemode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				orderroute_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -1112,6 +1121,13 @@ GUI_APP_MAIN {
 	// pure classification + manifest IO goldens, head-right-away slot.
 	if (indcachemode) {
 		IndCacheRun(indcache_tokens);
+		return;
+	}
+
+	// Storage-v2 P8 task #33: order-routing policy goldens -- pure computation
+	// over intents/envelopes/offers, no broker touches. Head-right-away slot.
+	if (orderroutemode) {
+		OrderRouteRun(orderroute_tokens);
 		return;
 	}
 

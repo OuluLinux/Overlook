@@ -73,6 +73,8 @@ file
 	ScratchStore.cpp,
 	IndCache.h,
 	IndCache.cpp,
+	OrderRouter.h,
+	OrderRouter.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

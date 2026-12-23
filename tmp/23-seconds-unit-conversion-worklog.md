@@ -120,6 +120,12 @@ mode permanent and deletes the duality instead of maintaining two units.
   was teardown-idle residue afterwards (~56 s CPU over ~40 min wall); killed
   per standing precedent, then the 17:28 Phase-2A artifact copied over
   bin\Overlook.exe (entrypoint verified 17:28 / 6,280,192 B at 17:29).
+  Note: the background shell wrapper (bg_1246d13b) later reported "failed,
+  exit 1" -- benign, same pattern as bg_af99c7c7 above: the GUI-subsystem exe
+  writes nothing to wrapped stdout (its redirected log file is empty; real
+  facts went to merge-receipt.txt / merge-report.txt), so the non-zero code
+  is the taskkill of the idle resident, not a merge failure. MERGE FINISH
+  stands as the verdict.
 
 ## Stage B -- data-feed bridge (IN PROGRESS, design findings)
 

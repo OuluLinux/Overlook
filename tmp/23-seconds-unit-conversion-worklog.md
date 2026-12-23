@@ -298,10 +298,25 @@ flagged under queued item 3 (bench fixture rename): selftest dirs should never
 share names with production stores. The 5 daemon stamps (Dec 19-23 venue-local
 midnights, off_h=-2) are arithmetically exact.
 
-### Remaining before "always-on" is declared done
+### Always-on launch -- two defects caught in the first detached run, fixed pre-declare (05fa56c)
 
-- Detached/persistent launch story (start-menu shortcut or scheduled task);
-  current sessions end with the console.
+First `start /min` launch with `venue=weltrade` exposed: (1) the token parser
+took tokens[3] RAW -- "venue=" landed literally in store dir names (113
+misnamed `venue=weltrade-*-S1` dirs; removed after kill, prefix strip added);
+(2) worse, `venue_offset_hours` falls back to 0 when the bridge is DOWN, so
+offline write passes would stamp UTC-midnight day-crossings into otherwise
+venue-local (-2h) grids -- mixed conventions poisoning binary-search consumers.
+Fix: stamping skipped entirely while mt is down (rows + cursor still persist;
+the next online pass recomputes crossings over the whole span and backfills in
+order). Relaunched detached, PID-verified: clean `weltrade-*` names, rows==span
+exact, offline pass logs days+=0 without touching stamp files. The daemon now
+runs always-on at poll_secs=60, total_minutes=0 (feed tops out ~1 Hz; faster
+polls only add whole-store rewrite churn).
+
+### Remaining before "always-on" is fully hardened
+
+- Boot persistence (scheduled task / startup shortcut) -- process dies with
+  logoff/reboot today.
 - Capture growth management once spans approach the 30d ceiling (rotation
   policy was explicitly deferred as future work).
 - Optional: re-run -seedsubm1 for AUDUSD view refresh per queued item 1 above.

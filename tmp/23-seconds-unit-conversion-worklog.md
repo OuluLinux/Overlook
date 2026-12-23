@@ -83,6 +83,77 @@ mode permanent and deletes the duality instead of maintaining two units.
    of the idle teardown-resident process after IMPORT FINISHED, not a crash.
 2. Phase 2 (#29): S-row table entries + GUI selector + cache-dir redirect
    seam + purge cycle for the index shift.
+   SUPERSEDED 2026-12-23: the final Stage A design APPENDS the S-rows after
+   all existing indices, so no purge cycle is needed at all (zero cache
+   invalidation). See Phase 2 execution record below.
 3. Memory refreshed: superseded refusal note replaced by
    project/overlook-period-unit-seconds-canonical-c29.md (old c29 file
    removed; option c never shipped as code; direction replaced).
+
+# Phase 2 execution record (#29) -- 2026-12-23
+
+## Stage A -- committed 3442a31, build green, deployed
+
+- **Table**: `AddPeriod("S1",1); AddPeriod("S5",5); AddPeriod("S15",15);
+  AddPeriod("S30",30);` appended AFTER the H12/D1.N block in both the live
+  registration and the offline-import fallback table. Append (not insert)
+  keeps indices 0..13 byte-stable -> every existing corecache dir, IndCache
+  key, and DataBridgeCommon.bin row stays valid. Live layout now
+  [0..7 broker][8 H12][9..13 D1.2..D1.6][14 S1][15 S5][16 S15][17 S30].
+- **IsPhaseTf**: name-based `System::IsPhaseTf(i)`
+  (`GetPeriodString(i).Left(3)=="D1."`) replaced every index-based PHASETF
+  comparison (8 indicator sites, DataBridgeCommon::SyncData,
+  DataBridge::FilterFunction). The PHASETF define survives only for
+  phase-NUMBER arithmetic (annotated in Common.h).
+- **Guards**: DownloadHistory(int sym,int tf) bounds guard for Overlook-added
+  rows; RefreshTimeBuffers sub-minute skip (`tf_secs < 60 -> continue` --
+  terminal cannot serve sub-minute series; class-B store owns them).
+- **Build**: release BLITZ green (p7-phase2-build-2.log), artifact 17:28:06
+  (6,280,192 B).
+
+## Merge re-overlay receipt verified + entrypoint deployed
+
+- `-merge` (PID 29344, launched 16:47 on the seconds-binary) wrote MERGE
+  RECEIPT at 16:48:46: merged_syms=2 skipped=117 (skip_reason="seed epoch
+  offset unavailable" -- the documented coverage-gap state), patches=190,
+  tf_rebuilt=16, HYGIENE ordering_violations=0 across the run. The process
+  was teardown-idle residue afterwards (~56 s CPU over ~40 min wall); killed
+  per standing precedent, then the 17:28 Phase-2A artifact copied over
+  bin\Overlook.exe (entrypoint verified 17:28 / 6,280,192 B at 17:29).
+
+## Stage B -- data-feed bridge (IN PROGRESS, design findings)
+
+Goal: make S1/S5/S15/S30 charts actually show bars by bridging the class-B
+SubM1Store dirs (bin\tmp\subm1\<venue>-<sym>-S<n>) into the chart rendering
+pipeline. Findings so far:
+
+1. **CoreIO::LoadCache requires a readable core.bin** (silent return without
+   it), but core.bin carries only geometry/counted/bars metadata -- value rows
+   are attached per buffer as lazy paged cache_file paths during Get(). A
+   seeded/synthesized factory-0 core.bin (SeedWriteCoreBin pattern proven in
+   HistoricalData.cpp ~L2227) plus correctly named value files would feed the
+   standard read path UNCHANGED -- matches SubM1Store.h's contract ("every
+   reader path sees them unchanged" once the directory mapping exists).
+2. **File naming is identical**: CacheRowWriter writes "0-<buf>-0.bin" --
+   byte-compatible with CoreIO::Put names. Buffer counts derive from file size
+   (raw mode) or the V2Idx sidecar (compressed mode).
+3. **COLUMN ROLE MISMATCH is the real work**: class-B roles are buf0=open
+   buf1=low buf2=high buf3=SPREAD buf4=time(raw f64 forever) buf5=TICK_COUNT
+   -- no stored close (derived next-row-open like class A) and no volume
+   column. DataBridge registers Out(6,6) with its own role order; a plain dir
+   redirect would paint spread where a price column belongs. The bridge needs
+   either a role-mapping adapter or stores carrying renderer-role columns.
+   Also found: src\Overlook\DataBridge.cpp is an EMPTY STUB (all methods
+   default-value) -- the runtime OHLC feed lives elsewhere; an Explore agent
+   is mapping the exact feed + authoritative role map (pending).
+4. Existing subm1 stores on disk (harness era, pre-compress flip):
+   weltrade-EURUSD-S1, EURUSD_LEG-S1, SYNTHUSD-S1, DERIVESRC-S{1,5,15,30},
+   warmprobe-S5-S5 -- raw-span writer output.
+
+Design candidates (decision deferred until the runtime-feed map lands):
+(a) GetCacheDirectory redirect for period<60 -> SubM1DirOf + synthesized
+    core.bin, with a role-translation layer at buffer attach time;
+(b) materialize-on-demand copy into the standard cache slot (duplication +
+    staleness vs the daemon tail -- disfavored);
+(c) dedicated sub-minute source core feeding filters with explicit column
+    mapping (cleanest ownership, more plumbing).

@@ -76,7 +76,13 @@ mode permanent and deletes the duality instead of maintaining two units.
 
 1. On import completion: copy artifact over bin\Overlook.exe (verify
    timestamp), run harnesses + smoke, commit docs.
+   DONE 2026-12-23 (see Verification state above). Note: the background shell
+   for the purge-rebuild import (bg_af99c7c7) later reported "failed, exit 1"
+   -- benign: its log ends clean ("Import: cache export done -- mapped=21
+   skipped=0", no ERROR/ASSERT lines) and the non-zero code is the taskkill
+   of the idle teardown-resident process after IMPORT FINISHED, not a crash.
 2. Phase 2 (#29): S-row table entries + GUI selector + cache-dir redirect
    seam + purge cycle for the index shift.
-3. Memory refreshed: project/overlook-period-unit-refusal-c29.md rewritten
-   for the supersession (option c never shipped as code; direction replaced).
+3. Memory refreshed: superseded refusal note replaced by
+   project/overlook-period-unit-seconds-canonical-c29.md (old c29 file
+   removed; option c never shipped as code; direction replaced).

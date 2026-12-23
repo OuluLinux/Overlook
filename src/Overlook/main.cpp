@@ -998,6 +998,8 @@ GUI_APP_MAIN {
 	Vector<String> s1rec_tokens;   // [synth [secs] | replay <file>] tokens
 	bool s1derivemode = false;     // -s1derive S5/S15/S30 derivation verification (P5 #29)
 	Vector<String> s1derive_tokens; // optional [seconds] token
+	bool seedsubm1mode = false;    // -seedsubm1 class-B store -> chart cache materializer (#29 phase 2 stage B)
+	Vector<String> seedsubm1_tokens; // optional [SYMBOL] token (staged verification subset)
 	bool winpolicymode = false;    // -winpolicy eviction-ordering policy goldens (P6 #30)
 	Vector<String> winpolicy_tokens; // optional tokens (accepted, currently unused)
 	bool scratchbenchmode = false; // -scratchbench disk-backed scratch store verification (P6 #31)
@@ -1081,6 +1083,12 @@ GUI_APP_MAIN {
 			s1derivemode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				s1derive_tokens.Add(args[j]);
+		}
+		// -seedsubm1 optional [SYMBOL] token, same collection pattern
+		if (args[i] == "-seedsubm1") {
+			seedsubm1mode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				seedsubm1_tokens.Add(args[j]);
 		}
 		// -winpolicy optional tokens, same collection pattern (unused for now)
 		if (args[i] == "-winpolicy") {
@@ -1227,6 +1235,7 @@ GUI_APP_MAIN {
 		return;
 	}
 
+
 	// Storage-v2 P6 task #30: eviction-ordering policy goldens -- pure
 	// computation over CacheBudget::RankEvictOrder, head-right-away slot.
 	if (winpolicymode) {
@@ -1279,7 +1288,8 @@ GUI_APP_MAIN {
 	// residency behavior byte-identical -- the import pipeline already streams
 	// by design, and -diag/-merge/download-only runs must not evict underfoot.
 	// (-hstinfo above never reaches a System, so nothing to switch off there.)
-	if (Config::import_data || mergemode || !diag_spec.IsEmpty() || Config::use_internet_m1_data)
+	if (Config::import_data || mergemode || !diag_spec.IsEmpty() || Config::use_internet_m1_data
+	    || seedsubm1mode)
 		CacheBudget::Get().SetEnabled(false);
 
 	{
@@ -1308,6 +1318,18 @@ GUI_APP_MAIN {
 		// TEMP(diag): headless chart render diagnostic; writes rects file then exits.
 		if (!diag_spec.IsEmpty()) {
 			ChartDiagRun(diag_spec);
+			GetSystem().Deinit();
+			Thread::ShutdownThreads();
+			return;
+		}
+
+		// #29 phase 2 stage B: class-B sub-M1 -> chart-cache materializer.
+		// MUST run here -- symbol table and runtime cache-dir suffixes only
+		// exist after the loader finished init (early dispatch resolved zero
+		// symbols and refused every store by name). Same teardown discipline
+		// as every other early-return CLI path.
+		if (seedsubm1mode) {
+			SeedSubm1Run(seedsubm1_tokens);
 			GetSystem().Deinit();
 			Thread::ShutdownThreads();
 			return;

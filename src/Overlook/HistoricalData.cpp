@@ -3795,4 +3795,383 @@ int Inventory(const String& dir, const String& report_path) {
 
 } // namespace HstFile
 
+// ---------------------------------------------------------------------------
+// #29 phase 2 stage B -- class-B sub-M1 -> chart-cache materializer.
+// Contract documented on SeedSubm1Run in HistoricalData.h. Implementation
+// notes that the banner there does not repeat:
+//   - Column translation is one-directional and lossy BY DESIGN: the class-B
+//     spread column (buf3) is NOT copied into any class-A slot (D-P5-27-2
+//     keeps spread out of price vectors; the class-A contract has no spread
+//     slot), and tick_count (class-B buf5) becomes the class-A vol-slot (buf3)
+//     as the activity proxy. is_new (class-A buf5) is set per filled second
+//     (tick_count > 0 ? 1 : 0) -- best-effort until a real consumer of the
+//     flag surfaces; nothing in the paint path reads it today.
+//   - Target value files are written RAW fixed-width f64 (legacy mode), never
+//     compressed: CoreIO's lazy page-in derives row counts from file size for
+//     raw stores, and CompressedPut-side machinery refuses dirty persistence
+//     on blob stores anyway. Whole-file writes are fine at store sizes seen
+//     so far (<=150k rows/buffer); if daemon-tail growth pushes stores past
+//     ~10M rows, revisit with chunked Flush discipline before shipping.
+//   - NO venue coupling: the class-A cache-dir key has no venue dimension, so
+//     a (sym, gran) pair with stores under two venues is refused by name for
+//     ALL its copies rather than silently picking one (D12: no implicit
+//     preference tiebreaks). Single-venue stores seed regardless of venue
+//     spelling; the venue token is echoed in the report line for audit.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct SeedSubm1Ref : Moveable<SeedSubm1Ref> {   // relocation-tag convention
+	String dir;      // absolute store dir
+	String venue;    // venue token parsed from the dir name
+	String sym;      // symbol token parsed from the dir name
+	int    gran = 0; // granularity seconds parsed from the -S<n> suffix
+};
+
+// Parse "<venue>-<sym>-S<n>" right-anchored. The '-S' + all-digits tail must
+// be the LAST such occurrence; the remainder must split on EXACTLY ONE dash
+// (venue|sym) with both halves non-empty. Anything else -> false (caller
+// refuses by name). Assumes neither venue nor sym carries a '-' itself; a
+// future broker naming that breaks this gets a loud refusal, not a wrong parse.
+bool SeedSubm1ParseName(const String& name, String& venue, String& sym, int& gran) {
+	venue.Clear(); sym.Clear(); gran = 0;
+	int n = name.GetCount();
+	int best = -1;
+	for (int k = 0; k + 2 <= n; k++) {
+		if (name[k] != '-' || name[k + 1] != 'S')
+			continue;
+		bool digits = (k + 2 < n);
+		for (int m = k + 2; m < n && digits; m++)
+			if (name[m] < '0' || name[m] > '9')
+				digits = false;
+		if (digits)
+			best = k;   // keep scanning: rightmost valid wins
+	}
+	if (best <= 0)
+		return false;
+	int g = 0;
+	for (int m = best + 2; m < n; m++)
+		g = g * 10 + (name[m] - '0');
+	if (g <= 0)
+		return false;
+	String rest = name.Left(best);
+	int dash = rest.Find('-');
+	if (dash <= 0 || rest.Find('-', dash + 1) != -1)
+		return false;
+	venue = rest.Left(dash);
+	sym = rest.Mid(dash + 1);
+gran = g;
+	return true;
+}
+
+// Read one class-B value column through the REAL readers: V2 index when a
+// sidecar exists (compressed store), raw fixed-width span otherwise (time is
+// always raw per the D-P5-27-2 metadata-not-payload rule). Returns row count
+// or -1 on any failure; 'why' names the failing stage (D12 discipline).
+int SeedSubm1ReadColumn(const String& file, Vector<double>& out, String& why) {
+	out.Clear();
+	if (HasV2Index(file)) {
+		if (ReadV2All(file, out))
+			return out.GetCount();
+		why = "v2 decode failed (sidecar present)";
+		return -1;
+	}
+	FileIn in(file);
+	if (!in.IsOpen()) {
+		why = "file not openable";
+		return -1;
+	}
+	int nbytes = (int)in.GetSize();
+	if (nbytes <= 0 || nbytes % (int)sizeof(double)) {
+		why = Format("raw span invalid: %d bytes not multiple of 8", nbytes);
+		return -1;
+	}
+	int cnt = nbytes / (int)sizeof(double);
+	out.SetCount(cnt);
+	if (in.Get(out.Begin(), nbytes) != nbytes) {
+		why = "short read";
+		return -1;
+	}
+	return cnt;
+}
+
+void SeedSubm1WriteColumn(const String& file, const double* data, int cnt) {
+	FileOut out(file);
+	if (cnt > 0)
+		out.Put(data, cnt * (int)sizeof(double));
+}
+
+// Fork constraint: Vector's user-defined move ctor deletes its assignment op
+// (see repo-wide Moveable/relocation notes), so columns are copied
+// element-wise rather than by '='.
+void SeedSubm1CopyColumn(Vector<double>& dst, const Vector<double>& src) {
+	dst.SetCount(src.GetCount());
+	for (int i = 0; i < src.GetCount(); i++)
+		dst[i] = src[i];
+}
+
+// Vector has no Find in this fork; tiny linear probe for the ambiguity set.
+bool SeedSubm1HasInt(const Vector<int>& v, int x) {
+	for (int i = 0; i < v.GetCount(); i++)
+		if (v[i] == x)
+			return true;
+	return false;
+}
+
+} // anonymous namespace (seedsubm1 helpers)
+
+void SeedSubm1Run(const Vector<String>& tokens) {
+	// Codec registry is populated lazily by the writer-side factories; a pure
+	// reader pass must bootstrap it or DecodeBlobAt's ByTag returns null for
+	// every scheme (same discipline as main.cpp's compress_v2 writer setup).
+	CreateBitmapVarintCodec();
+	CreateHuffmanDeltaCodec();
+
+	// GUI-subsystem builds have no console -- borrow this TU's audit sink so
+	// every ReportLn line lands in tmp\seedsubm1-report.txt (restored after).
+	FileOut rep(GetOverlookFile("seedsubm1-report.txt"));
+	FileOut* prev_rep = g_import_report;
+	g_import_report = rep.IsOpen() ? &rep : nullptr;
+
+	String filter_sym = tokens.GetCount() ? tokens[0] : "";
+
+	String root = GetOverlookFile("subm1");
+	if (!DirectoryExists(root)) {
+		ReportLn("SEEDSUBM1 REFUSE root missing: " + root);
+		return;
+	}
+
+	// ---- enumerate stores --------------------------------------------------
+	Vector<SeedSubm1Ref> stores;
+	FindFile ff(AppendFileName(root, "*"));
+	while (ff) {
+		if (ff.IsFolder()) {
+			SeedSubm1Ref st;
+			st.dir = ff.GetPath();
+			String nm = ff.GetName();
+			String v, s;
+			int g;
+			if (!SeedSubm1ParseName(nm, v, s, g))
+				ReportLn("SEEDSUBM1 REFUSE unparseable dir name: " + nm);
+			else {
+				st.venue = v; st.sym = s; st.gran = g;
+				stores.Add(st);   // repo idiom: default-add then fill fields
+			}
+		}
+		ff.Next();
+	}
+	ReportLn("SEEDSUBM1 START root=" + root + " stores=" + IntStr(stores.GetCount())
+	         + (!filter_sym.IsEmpty() ? (" filter=" + filter_sym) : ""));
+
+	// ---- ambiguity gate: one (sym,gran) pair may hold only ONE store -------
+	// (class-A slots carry no venue dimension; see banner above)
+	Vector<int> ambiguous;
+	for (int i = 0; i < stores.GetCount(); i++) {
+		bool dup = false;
+		for (int j = 0; j < stores.GetCount(); j++) {
+			if (i == j) continue;
+			if (stores[i].sym == stores[j].sym && stores[i].gran == stores[j].gran) {
+				dup = true;
+				break;
+			}
+		}
+		if (dup && !SeedSubm1HasInt(ambiguous, i))
+			ambiguous.Add(i);
+	}
+
+	int seeded = 0, refused = 0;
+	System& sys = GetSystem();
+	String croot = GetOverlookFile("corecache");
+
+	for (int i = 0; i < stores.GetCount(); i++) {
+		const SeedSubm1Ref& st = stores[i];
+
+		if (!filter_sym.IsEmpty() && st.sym != filter_sym)
+			continue;   // staged-run subset filter
+
+		if (SeedSubm1HasInt(ambiguous, i)) {
+			ReportLn("SEEDSUBM1 REFUSE multi-venue ambiguity: " + st.sym + "-S"
+			         + IntStr(st.gran) + " has >1 store dirs (class-A slot has no venue dimension)");
+			refused++;
+			continue;
+		}
+
+		// symbol by exact broker name
+		int sym_id = -1;
+		for (int id = 0; id < sys.GetSymbolCount(); id++) {
+			if (sys.GetSymbol(id) == st.sym) { sym_id = id; break; }
+		}
+		if (sym_id < 0) {
+			ReportLn("SEEDSUBM1 REFUSE unknown symbol '" + st.sym + "' (store " + st.dir + ")");
+			refused++;
+			continue;
+		}
+
+		// period index by exact S-row name ("S1"/"S5"/"S15"/"S30")
+		String want = Format("S%d", st.gran);
+		int tfi = -1;
+		for (int t = 0; t < sys.GetPeriodCount(); t++) {
+			if (sys.GetPeriodString(t) == want) { tfi = t; break; }
+		}
+		if (tfi < 0) {
+			ReportLn("SEEDSUBM1 REFUSE period row '" + want + "' not in table");
+			refused++;
+			continue;
+		}
+
+		// runtime-exact cache-dir suffix ("<hash>-<arghash>")
+		String msuf = ResolveRuntimeM1Suffix(sym_id);
+		if (msuf.IsEmpty()) {
+			ReportLn("SEEDSUBM1 REFUSE runtime suffix unresolved for sym_id=" + IntStr(sym_id));
+			refused++;
+			continue;
+		}
+
+		// M1 template dir for core.bin geometry
+		String why;
+		String tmpl = FindCacheDir(croot, sym_id, 0, why);
+		if (tmpl.IsEmpty()) {
+			ReportLn("SEEDSUBM1 REFUSE no M1 template dir for " + st.sym + ": " + why);
+			refused++;
+			continue;
+		}
+
+		// read six class-B columns through the real readers
+		Vector<double> col[6];
+		int nrows = -1;
+		bool read_ok = true;
+		String srcmode = "raw";
+		for (int j = 0; j < 6 && read_ok; j++) {
+			String f = AppendFileName(st.dir, Format("0-%d-0.bin", j));
+			String cwhy;
+			int cn = SeedSubm1ReadColumn(f, col[j], cwhy);
+			if (cn < 0) {
+				ReportLn("SEEDSUBM1 REFUSE unreadable column " + f + ": " + cwhy);
+				read_ok = false;
+				break;
+			}
+			if (HasV2Index(f))
+				srcmode = "v2-compressed";
+			if (j == 4) {   // time column defines the row count
+				nrows = cn;
+			}
+			else if (cn != nrows && nrows >= 0) {
+				ReportLn("SEEDSUBM1 REFUSE row-count mismatch col " + IntStr(j)
+				         + "=" + IntStr(cn) + " vs time=" + IntStr(nrows));
+				read_ok = false;
+				break;
+			}
+		}
+		if (!read_ok || nrows <= 0) { refused++; continue; }
+
+		// provenance: load the store's runs, re-emit verbatim (real-vs-sim
+		// identity must survive the translation untouched)
+		Vector<Prov::Run> runs;
+		int prov_rows = 0;
+		String prov_census;
+		if (!Prov::Load(st.dir, runs, prov_rows, prov_census) || prov_rows != nrows) {
+			ReportLn("SEEDSUBM1 REFUSE prov load failed/short for " + st.dir);
+			refused++;
+			continue;
+		}
+
+		// target dir: delete-and-rebuild artifacts in place (idempotent)
+		String tdir = AppendFileName(croot, Format("0-%d-%d-%s", sym_id, tfi, msuf));
+		RealizeDirectory(tdir);
+		if (!DirectoryExists(tdir)) {
+			ReportLn("SEEDSUBM1 REFUSE cannot create " + tdir);
+			refused++;
+			continue;
+		}
+		for (int k = 0; k < 5; k++)
+			SeedRemoveIfExists(AppendFileName(tdir, Format("%d-%d-%d.bin", 0, kMergeBufIds[k], 0)));
+		SeedRemoveIfExists(AppendFileName(tdir, "0-4-0.bin"));
+		SeedRemoveIfExists(AppendFileName(tdir, "core.bin"));
+		SeedRemoveIfExists(AppendFileName(tdir, "prov.bin"));
+
+		// translate roles and write raw fixed-width spans
+		// [0]=open <-src0  [1]=low <-src1  [2]=high <-src2
+		// [3]=vol-slot <-src5 tick_count (activity proxy; spread stays OUT)
+		// [4]=time <-src4 verbatim    [5]=is_new <- filled-second flag
+		Vector<double> translated[6];
+		SeedSubm1CopyColumn(translated[0], col[0]);
+		SeedSubm1CopyColumn(translated[1], col[1]);
+		SeedSubm1CopyColumn(translated[2], col[2]);
+		translated[3].SetCount(nrows);
+		translated[5].SetCount(nrows);
+		for (int r = 0; r < nrows; r++) {
+			double ticks = col[5][r];
+			translated[3][r] = ticks;
+			translated[5][r] = ticks > 0.0 ? 1.0 : 0.0;
+		}
+		SeedSubm1CopyColumn(translated[4], col[4]);
+
+		bool write_ok = true;
+		for (int j = 0; j < 6 && write_ok; j++) {
+			String f = AppendFileName(tdir, Format("%d-%d-%d.bin", 0, j, 0));
+			SeedSubm1WriteColumn(f, translated[j].Begin(), nrows);
+			FileIn probe(f);
+			if ((int)probe.GetSize() != nrows * (int)sizeof(double))
+				write_ok = false;
+		}
+		if (!write_ok) {
+			ReportLn("SEEDSUBM1 REFUSE write verify failed for " + tdir);
+			refused++;
+			continue;
+		}
+
+		// core.bin: template byte-copy with the two row counts poked
+		if (!SeedWriteCoreBin(tdir, AppendFileName(tmpl, "core.bin"), nrows)) {
+			ReportLn("SEEDSUBM1 REFUSE core.bin template write failed for " + tdir);
+			refused++;
+			continue;
+		}
+
+		// prov.bin: re-emit runs verbatim + reload audit
+		{
+			Prov::Writer pw;
+			for (int rr = 0; rr < runs.GetCount(); rr++)
+				for (int c = 0; c < runs[rr].count; c++)
+					pw.Add(runs[rr].code);
+			if (pw.Rows() != nrows || !pw.Save(tdir)) {
+				ReportLn("SEEDSUBM1 REFUSE prov re-emit failed for " + tdir);
+				refused++;
+				continue;
+			}
+			Vector<Prov::Run> rt;
+			int rt_rows = 0;
+			String rt_census;
+			if (!(Prov::Load(tdir, rt, rt_rows, rt_census) && rt_rows == nrows)) {
+				ReportLn("SEEDSUBM1 REFUSE prov reload audit failed for " + tdir);
+				refused++;
+				continue;
+			}
+		}
+
+		// light time-axis sanity: monotonicity violations are REPORTED, not
+		// refused (the writer pipelines passed their own audits; a glitch here
+		// is worth seeing, not worth destroying an otherwise-good store view)
+		int nonmono = 0;
+		for (int r = 1; r < nrows; r++)
+			if (col[4][r] <= col[4][r - 1])
+				nonmono++;
+
+		ReportLn("SEEDSUBM1 OK sym=" + st.sym + "(" + IntStr(sym_id) + ") tf=" + want + "("
+		         + IntStr(tfi) + ") venue=" + st.venue + " rows=" + IntStr(nrows)
+		         + " src=" + srcmode
+		         + " first=" + Format("%lld", (long long)col[4][0])
+		         + " last=" + Format("%lld", (long long)col[4][nrows - 1])
+		         + " nonmono=" + IntStr(nonmono) + " prov=" + prov_census);
+		seeded++;
+	}
+
+	ReportLn(Format("SUMMARY stores_seen=%d seeded=%d refused=%d", stores.GetCount(), seeded, refused));
+
+	g_import_report = prev_rep;
+	if (rep.IsOpen()) {
+		rep.Flush();
+		rep.Close();
+	}
+}
+
 }

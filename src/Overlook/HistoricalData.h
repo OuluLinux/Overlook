@@ -140,6 +140,23 @@ public:
 	void SetFilter(const String& csv) {filter_symbols = csv;}
 };
 
+// #29 phase 2 stage B -- class-B sub-M1 -> chart-cache materializer.
+// Charts render CACHED rows only (the live tick->bar writer is deliberately
+// stubbed; see SubM1Rec.h banner), so sub-minute timeframes need their bars
+// pushed into the standard corecache shape by an explicit pass. This walk
+// enumerates bin\tmp\subm1\<venue>-<sym>-S<n> stores, reads each through the
+// real V2/raw readers, translates the class-B column roles onto the class-A
+// contract ([0]=open [1]=low [2]=high [3]=vol-slot <- tick_count activity
+// proxy, spread stays OUT per D-P5-27-2; [4]=time raw epoch s; [5]=is_new <-
+// filled-second flag), and writes a full dir set (six raw-f64 value files +
+// template core.bin + re-emitted prov.bin with reload audit) under the
+// symbol's runtime cache-dir suffix for the matching S-row period index.
+// Every refusal is NAMED (D12): unknown symbol, ambiguous multi-venue store
+// (class-A slots carry no venue dimension), missing M1 template dir, row-count
+// mismatch, prov load failure. Idempotent: artifacts are deleted and rebuilt
+// in place on every run. Optional token[0] = SYMBOL filter (staged runs).
+void SeedSubm1Run(const Vector<String>& tokens);
+
 }
 
 #endif

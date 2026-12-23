@@ -52,15 +52,22 @@ mode permanent and deletes the duality instead of maintaining two units.
   history is minute-granular and its constants are day/week/month keyed.
   Report labels m -> s.
 
-## Verification state
+## Verification state -- COMPLETE
 
 - Residual sweep: zero occurrences of GetMinutePeriod / tfmin / tf_mins /
   flagSECONDS / min_period left in src.
 - Release BLITZ build clean: p6-periodsecs-build-1.log -- "Build succeeded",
   artifact bin\MSVS26x64-Blitz-Gui-Msc-Mt-Overlook_App-Release-Win32\Overlook.exe
   (6,406,656 B, 16:44). Only pre-existing C4244 warning noise.
-- PENDING (blocked on purge-rebuild import PID 27204 holding bin\Overlook.exe):
-  entrypoint copy, -s1derive / IndCache harness re-runs, runtime smoke.
+- Purge-rebuild import finished first (it held the exe lock): report ends
+  `SUMMARY mapped=21 skipped=0` / `STAGE CLEANED` / `IMPORT FINISHED`, with
+  `CORECACHE PURGED entries=1067` earlier in the run. Idle teardown residue
+  (PID 27204) killed; entrypoint copied and verified (16:44 / 6,406,656 B).
+- Harnesses on the NEW seconds-binary, both green:
+  `-s1derive` -> checks=59 fails=0 PASS; `-indcache` -> checks=81 fails=0 PASS.
+- Runtime smoke `-diag "EURUSD,M5,...": requested tf resolved by NAME to
+  M5(index 1 -- index stability confirmed live), loaded 1,872,933 bars from
+  the rebuilt cache (first=0.9302 last=1.1746), painted 233 rects, DONE.
 - Known reported side effect: ActiveSession "symtf" wire dump now carries
   second-valued integers (TF names unchanged) -- any remote consumer must
   know the unit changed.

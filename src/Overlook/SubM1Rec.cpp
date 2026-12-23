@@ -1,6 +1,8 @@
 #include "Overlook.h"      // required first (repo convention)
 #include "SubM1Rec.h"
 #include "Provenance.h"
+#include "DataBridge.h"    // #28 daemon tail: GetDataBridgeCommon().DownloadRemoteFile
+#include "VenueRegistry.h" // #28 daemon tail: NowEpoch deadline clock
 
 namespace Overlook {
 
@@ -293,8 +295,232 @@ void S1RecorderRun(const Vector<String>& tokens) {
 				S1_CHECK(false, "replay batch fold refused: " + why);
 		}
 	}
+	else if (mode == "daemon") {
+		// ====================================================================
+		// #28 daemon tail: always-on headless recorder loop. Fetches the MT4
+		// askbid feed into a DEDICATED capture file (tmp\s1cap\askbid.bin) via
+		// the public DownloadRemoteFile seam -- offset-resume is built in
+		// (cmd=2), so the shared tmp\askbid.bin that the GUI/spread recorder
+		// consumes is NEVER touched by this process (no append race). Each
+		// pass re-folds the whole capture per symbol (CacheRowWriter truncates
+		// its files on Open; see the idempotence note in SubM1Rec.h) and
+		// rewrites each store whole. The rec_cursor contract (header): the
+		// cursor gates WHICH RECORDS COUNT AS NEW (audit deltas), not the
+		// physical write span; a truncated/replaced capture resets it to 0.
+		// Span ceiling mirrors replay's 30d named refusal -- past it the pass
+		// logs and skips that symbol rather than dying (store rotation policy
+		// is future work; documented limit, not hidden).
+		// Tokens: daemon [poll_secs=30] [total_minutes=0 forever] [venue=weltrade]
+		// ====================================================================
+		int poll_secs = tokens.GetCount() > 1 ? ScanInt(tokens[1]) : 30;
+		if (poll_secs <= 0)
+			poll_secs = 30;
+		int total_minutes = tokens.GetCount() > 2 ? ScanInt(tokens[2]) : 0;
+		String venue = tokens.GetCount() > 3 ? tokens[3] : String("weltrade");
+		if (venue.IsEmpty())
+			venue = "weltrade";
+
+		const int kRecStride = 4 + 6 + 8 + 8;   // i32 ts | char[6] sym | f64 ask | f64 bid
+		String cap_path = AppendFileName(GetOverlookFile("s1cap"), "askbid.bin");
+		RealizeDirectory(GetOverlookFile("s1cap"));
+
+		MetaTrader& mt = GetMetaTrader();
+		bool mt_up = false;
+		long long start_epoch = VenueRegistry::NowEpoch();
+		int pass_no = 0;
+
+		struct DaemonSymQuotes : Moveable<DaemonSymQuotes> {
+			String sym;
+			Vector<S1Quote> quotes;
+		};
+
+		while (true) {
+			pass_no++;
+
+			// ---- connection upkeep (loader idiom copied verbatim; Init's
+			//      polarity is the one the loader thread trusts) -------------
+			if (!mt_up) {
+				try {
+					mt_up = mt.Init(Config::arg_addr, Config::arg_port);
+				}
+				catch (...) {
+					mt_up = false;
+				}
+			}
+
+			// ---- fetch delta into the dedicated capture ---------------------
+			int fetch_rc = 1;
+			if (mt_up) {
+				try {
+					fetch_rc = GetDataBridgeCommon().DownloadRemoteFile(
+					              "MQL4\\Files\\askbid.bin", cap_path);
+				}
+				catch (...) {
+					fetch_rc = 1;
+					mt_up = false;   // force re-Init next pass
+				}
+			}
+
+			FileIn cap(cap_path);
+			bool have_capture = cap.IsOpen() && cap.GetSize() > 0;
+
+			// ---- parse ALL records, grouped per symbol (chronological order
+			//      inside each group is the append order of the capture) -----
+			Vector<DaemonSymQuotes> groups;
+			long long scan_end = 0;
+			int parsed = 0;
+			if (have_capture) {
+				long long size = cap.GetSize();
+				cap.Seek(0);
+				while ((long long)kRecStride <= size - cap.GetPos()) {
+					int ts = 0;
+					cap.Get(&ts, 4);
+					char sym[7];
+					sym[6] = 0;
+					for (int i = 0; i < 6; i++) {
+						char c = 0;
+						cap.Get(&c, 1);
+						sym[i] = c;
+						if (!c) { cap.SeekCur(5 - i); break; }
+					}
+					double ask = 0.0, bid = 0.0;
+					cap.Get(&ask, 8);
+					cap.Get(&bid, 8);
+					scan_end = cap.GetPos();
+					if (!sym[0])
+						continue;
+					int gi = -1;
+					for (int g = 0; g < groups.GetCount(); g++)
+						if (groups[g].sym == String(sym)) { gi = g; break; }
+					DaemonSymQuotes* grp;
+					if (gi < 0) {
+						DaemonSymQuotes& added = groups.Add();   // repo idiom: Add() returns ref
+						added.sym = String(sym);
+						grp = &added;
+					}
+					else
+						grp = &groups[gi];
+					S1Quote q;
+					q.epoch = ts;
+					q.ask = ask;
+					q.bid = bid;
+					grp->quotes.Add(q);
+					parsed++;
+				}
+			}
+
+			// ---- fold + persist every symbol --------------------------------
+			int venue_offset_hours = mt_up ? mt.GetTimeOffset() / 3600 : 0;
+			int rows_total = 0, syms_written = 0, syms_skipped = 0;
+			for (int g = 0; g < groups.GetCount(); g++) {
+				const Vector<S1Quote>& quotes = groups[g].quotes;
+				String dir = SubM1DirOf("", venue, groups[g].sym, 1);
+
+				// cursor protocol: rec_cursor = i64 LE byte offset scanned at
+				// the end of the last pass; a SHRUNK capture means replaced/
+				// truncated feed -> whole-file refold from 0 (header contract).
+				long long cursor = 0;
+				{
+					FileIn ci(AppendFileName(dir, "rec_cursor"));
+					if (ci.IsOpen() && ci.GetSize() >= 8)
+						ci.Get(&cursor, 8);
+					if (cursor > (long long)cap.GetSize())
+						cursor = 0;
+				}
+
+				long long span = quotes.IsEmpty() ? 0
+				              : quotes[quotes.GetCount() - 1].epoch - quotes[0].epoch;
+				if (span > 30LL * 86400) {
+					audit << "daemon SKIP " << groups[g].sym << ": span "
+					      << IntStr((int)(span / 86400)) << "d exceeds 30d ceiling"
+					      << " -- rotate/trim the capture\n";
+					syms_skipped++;
+					continue;
+				}
+
+				// SINGLE whole-symbol fold -- NOT hourly batching. FoldTick-
+				// SourceFeed fills gaps WITHIN its input only; feeding it per-hour
+				// batches silently dropped the dead air BETWEEN batches (weekend/
+				// holiday silences: smoke pass 8 lost ~57h of EURUSD span that way
+				// while day-crossings still saw it). D5 demands every interior
+				// second be present and PROV_EMPTY-marked, so the contract only
+				// holds on one contiguous call. RAM is a non-issue: the parsed
+				// capture already lives fully resident above.
+				Vector<S1BucketRow> all_rows;
+				String why;
+				bool ok_all = FoldTickSourceFeed(quotes, all_rows, why);
+				if (!ok_all || all_rows.IsEmpty()) {
+					audit << "daemon SKIP " << groups[g].sym << ": fold refused ("
+					      << why << ")\n";
+					syms_skipped++;
+					continue;
+				}
+
+				// persist WITHOUT crossings here -- stamps get their own dedup
+				// below (repeated full-span crossing recomputes must NOT pile up
+				// duplicates across passes)
+				S1PersistStore(dir, all_rows, Vector<long long>(), audit, checks, fails);
+				rows_total += all_rows.GetCount();
+				syms_written++;
+
+				// day stamps: venue-local offsets from the live bridge, appended
+				// only beyond the newest existing stamp (dedup across passes)
+				if (!quotes.IsEmpty()) {
+					Vector<long long> days = S1DayCrossings(
+						quotes[0].epoch, quotes[quotes.GetCount() - 1].epoch,
+						venue_offset_hours);
+					if (!days.IsEmpty()) {
+						Vector<long long> existing;
+						LoadDayStamps(dir, existing);
+						long long newest = 0;
+						for (int d = 0; d < existing.GetCount(); d++)
+							if (existing[d] > newest) newest = existing[d];
+						for (int d = 0; d < days.GetCount(); d++)
+							if (days[d] > newest)
+								existing.Add(days[d]);
+						WriteDayStamps(dir, existing);
+					}
+				}
+
+				// cursor bump: bytes scanned through this pass
+				{
+					FileOut co(AppendFileName(dir, "rec_cursor"));
+					if (co.IsOpen())
+						co.Put(&scan_end, 8);
+				}
+
+				// span+1 is the EXPECTED row count exactly (gap-free fold); any
+				// mismatch is an operator-visible completeness alarm, never silent
+				audit << "daemon sym=" << groups[g].sym << " rows=" << IntStr(all_rows.GetCount())
+				      << " span=" << IntStr64(span + 1)
+				      << " new_bytes=" << IntStr((int)(scan_end - cursor))
+				      << " off_h=" + IntStr(venue_offset_hours) + "\n";
+				audit.Flush();
+			}
+
+			audit << "daemon pass " << IntStr(pass_no) << " mt=" << (mt_up ? "up" : "DOWN")
+			      << " fetch_rc=" + IntStr(fetch_rc) << " capture_bytes="
+			      << IntStr((int)(have_capture ? cap.GetSize() : 0))
+			      << " parsed=" << IntStr(parsed)
+			      << " syms=" << IntStr(groups.GetCount())
+			      << " written=" << IntStr(syms_written)
+			      << " skipped=" << IntStr(syms_skipped)
+			      << " rows=" << IntStr(rows_total) << "\n";
+			audit.Flush();
+			ReleaseLog(Format("S1REC daemon pass %d: mt=%d syms=%d written=%d skipped=%d rows=%d",
+			                  pass_no, mt_up ? 1 : 0, groups.GetCount(), syms_written,
+			                  syms_skipped, rows_total));
+
+			if (total_minutes > 0 &&
+			    VenueRegistry::NowEpoch() - start_epoch >= (long long)total_minutes * 60) {
+				audit << "daemon stop: total_minutes=" + IntStr(total_minutes) + " reached\n";
+				break;
+			}
+			Sleep(poll_secs * 1000);
+		}
+	}
 	else {
-		Cout() << "S1REC usage: -s1rec [synth [seconds] | replay <askbid.bin>]\n";
+		Cout() << "S1REC usage: -s1rec [synth [seconds] | replay <askbid.bin> | daemon [poll_secs] [total_minutes] [venue]]\n";
 		audit << "usage error: mode=" << mode << "\n";
 	}
 

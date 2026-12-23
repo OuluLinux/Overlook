@@ -78,6 +78,20 @@ Vector<long long> S1DayCrossings(long long prev_epoch, long long cur_epoch, int 
 //   synth [seconds]        -- generate + fold + persist one store, report
 //   replay <askbid-file>   -- fold a REAL askbid.bin capture (first sym only,
 //                             diagnostics printed; requires no terminal)
+//   daemon [poll_secs=30] [total_minutes=0=forever] [venue=weltrade]
+//                          -- ALWAYS-ON recorder tail (#28): fetches the MT4
+//                         feed into a DEDICATED tmp\s1cap\askbid.bin (public
+//                         DownloadRemoteFile seam, offset-resume built in; the
+//                         GUI/spread-shared tmp\askbid.bin is never touched),
+//                         re-folds the whole capture per symbol each pass and
+//                         rewrites stores whole (writer truncates on Open --
+//                         see idempotence note above). rec_cursor per store dir
+//                         gates NEW-record accounting only; truncated captures
+//                         reset to 0. Day stamps use the LIVE bridge's UTC
+//                         offset with cross-pass dedup. 30d span ceiling: past
+//                         it a pass logs-and-skips the symbol (rotation policy
+//                         is future work). Connection loss degrades to logged
+//                         passes with re-Init attempts, never process death.
 // Audit bin\tmp\s1rec.txt. Default seconds = 8640 (one demo hour).
 void S1RecorderRun(const Vector<String>& tokens);
 

@@ -157,3 +157,23 @@ Design candidates (decision deferred until the runtime-feed map lands):
     staleness vs the daemon tail -- disfavored);
 (c) dedicated sub-minute source core feeding filters with explicit column
     mapping (cleanest ownership, more plumbing).
+
+## Stage A runtime verification -- DONE on the deployed 17:28 binary
+
+Headless `-diag` runs from bin\ (cwd-sensitive -- corecache resolves against
+the launch cwd; one mis-cwd'd run correctly reported bars=0 and was rerun):
+
+- `EURUSD,S1`: tf resolved BY NAME to index **14** (new row live), DataBridge
+  core built (point=0.0001), 6 buffers present but count=0 -- exactly the
+  honest Stage-A state: table entry + guards work, no data feed until Stage B.
+  Paint path ran clean, rects=0, DONE. No crash from the 18-row table.
+- `EURUSD,M5` regression: bars=**1,872,933**, first=0.9302 last=1.1746 -- 
+  identical to the phase-1 smoke numbers; 233 candle rects painted, DONE.
+  Zero behavioral change on normal TFs confirmed on the new binary.
+- Bonus evidence for Stage B: the diag dump exposes the RENDERER buffer-role
+  order as [0]=open [1]=low [2]=high [3]=volume-slot [4]=time(epoch s)
+  [5]=is_new-flag. Class-B stores carry spread in slot 3 and tick_count in
+  slot 5 -- a near-miss mapping, not a full remodel: open/low/high/time line
+  up already; only the vol/is_new semantics need translation decisions.
+- Teardown-idle residue after both diags killed per precedent; process table
+  clean.

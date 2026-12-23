@@ -9,6 +9,7 @@
 #include "IndCache.h"        // storage-v2 P7 #32: -indcache validity-semantics verification
 #include "OrderRouter.h"     // storage-v2 P8 #33: -orderroute routing-policy verification
 #include "ViewBoundary.h"    // storage-v2 P9 #34: -viewbound rendering-boundary contract verification
+#include "MergeReceipt.h"    // task #24: -mergereceipt structured-receipt builder goldens
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -902,6 +903,8 @@ GUI_APP_MAIN {
 	Vector<String> orderroute_tokens; // optional tokens (accepted, currently unused)
 	bool viewboundmode = false;   // -viewbound rendering-boundary contract verification (P9 #34)
 	Vector<String> viewbound_tokens; // optional tokens (accepted, currently unused)
+	bool mergereceiptmode = false; // -mergereceipt structured merge receipt builder goldens (#24)
+	Vector<String> mergereceipt_tokens; // optional tokens (accepted, currently unused)
 	String merge_dir;  // -merge [<dir>] overlay server .hst M1 history (phase P3)
 	bool mergemode = false;
 	int merge_sym = -1;   // -mergesym <id> restrict the -merge sweep to one symbol id
@@ -1003,6 +1006,12 @@ GUI_APP_MAIN {
 			viewboundmode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				viewbound_tokens.Add(args[j]);
+		}
+		// -mergereceipt optional tokens, same collection pattern (unused for now)
+		if (args[i] == "-mergereceipt") {
+			mergereceiptmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				mergereceipt_tokens.Add(args[j]);
 		}
 	}
 	for(int i = 1; i < args.GetCount(); i+=2) {
@@ -1145,6 +1154,13 @@ GUI_APP_MAIN {
 	// Head-right-away slot.
 	if (viewboundmode) {
 		ViewBoundRun(viewbound_tokens);
+		return;
+	}
+
+	// Task #24: structured merge receipt builder goldens -- pure rendering
+	// over synthetic receipt structures, no cache touches. Head-right-away slot.
+	if (mergereceiptmode) {
+		MergeReceiptRun(mergereceipt_tokens);
 		return;
 	}
 

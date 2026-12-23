@@ -77,6 +77,8 @@ file
 	OrderRouter.cpp,
 	ViewBoundary.h,
 	ViewBoundary.cpp,
+	MergeReceipt.h,
+	MergeReceipt.cpp,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,

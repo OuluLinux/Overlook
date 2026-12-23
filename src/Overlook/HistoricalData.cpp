@@ -4,6 +4,7 @@
 #include "L1WindowCache.h"// P4 Task #26: L1 tier the wired page-in path serves through
 #include "SubM1Store.h"   // P5 Task #27: CacheRowWriter relocated here (shared writer)
                           // + class-B layout contract / day stamps / -subm1bench
+#include "MergeReceipt.h" // Task #24: structured merge receipts (lab A6 second rendering)
 
 // ============================================================================
 // Storage-v2 P3 Task #22: Hardcoded symbol→point-scale table per Seppo directive 
@@ -2487,6 +2488,9 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 	ReportLn("MERGE START dir=" + hst_dir);
 
 	int merged = 0, skipped = 0, tf_rebuilt = 0, patches_total = 0;
+	// Task #24 (A6): structured receipt accumulator -- POST-MERGE output shape
+	// for the lab's loader. Emission is unconditional at FINISH (every path).
+	MergeReceipt::Receipt rcpt;
 	// Seeding (P3 extension) lazy state: template symbol id resolved on first
 	// cache-less group; the epoch offset is measured ONCE against the
 	// template's real columns (g_seed_off stays kSeedNoOffset when the gate
@@ -2498,6 +2502,7 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 
 	try {
 	if (!DirectoryExists(hst_dir)) {
+		rcpt.mode = "abort:directory not found";
 		ReportLn("MERGE ABORT: directory not found: " + hst_dir);
 	}
 	else {
@@ -2574,6 +2579,14 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			int group_n = gj - gi;
 			const Cand& cand = cands[refs[gi].idx];   // richest file of the group
 
+			// Task #24: one receipt section per processed symbol, identity filled
+			// up front; every downstream branch mutates this stable Array<> ref.
+			MergeReceipt::SymbolSection& sec = rcpt.symbols.Add();
+			sec.sym_id = id;
+			sec.symbol = cand.sym;
+			sec.source_file = PathBase(cand.path);
+			sec.group_files = group_n;
+
 			String why;
 			String cdir = FindCacheDir(croot, id, 0, why);
 			bool seeded_here = false;
@@ -2602,9 +2615,11 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 					if (base.GetLength() > 6)
 						base = base.Mid(0, 6);
 					seed_template_id = FindSeedTemplate(croot, base);
-					if (seed_template_id < 0)
+					if (seed_template_id < 0) {
 						ReportLn("SEED SKIP sym_id=" + IntStr(id)
 						         + ": no prov-backed template symbol found");
+						MergeReceipt::TallySkip(rcpt, "seed template missing");
+					}
 				}
 				if (seed_template_id >= 0) {
 					String msuf = ResolveRuntimeM1Suffix(id);
@@ -2613,6 +2628,7 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 					    || SeedEnsureCaches(croot, id, seed_template_id, msuf, swhy) < 0) {
 						ReportLn("SEED FAIL sym_id=" + IntStr(id) + ": "
 						         + (msuf.IsEmpty() ? "runtime suffix unresolved" : swhy));
+						MergeReceipt::TallySkip(rcpt, "seed skeleton failed");
 					}
 					else {
 						cdir = AppendFileName(croot, Format("0-%d-0-%s", id, msuf));
@@ -2651,6 +2667,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			if (cdir.IsEmpty()) {
 				ReportLn("SKIP sym_id=" + IntStr(id) + " (" + cand.sym + ", "
 				         + IntStr(group_n) + " m1 file(s)): " + why);
+				sec.m1_skip_reason = "cache-dir missing: " + why;
+				MergeReceipt::TallySkip(rcpt, "cache-dir missing");
 				skipped++;
 				gi = gj;
 				continue;
@@ -2661,6 +2679,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			String census;
 			if (!Prov::Load(cdir, runs, nrows, census) || nrows <= 0) {
 				ReportLn("SKIP sym_id=" + IntStr(id) + ": prov.bin missing/corrupt in " + cdir);
+				sec.m1_skip_reason = "prov.bin missing/corrupt";
+				MergeReceipt::TallySkip(rcpt, "prov.bin missing/corrupt");
 				skipped++;
 				gi = gj;
 				continue;
@@ -2668,6 +2688,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			if (!ValueFilesMatchRows(cdir, nrows)) {
 				ReportLn("SKIP sym_id=" + IntStr(id) + ": value files disagree with prov.bin rows="
 				         + IntStr(nrows) + " -- stale or corrupt cache, NOT merged");
+				sec.m1_skip_reason = "value files disagree with prov rows";
+				MergeReceipt::TallySkip(rcpt, "value files disagree with prov rows");
 				skipped++;
 				gi = gj;
 				continue;
@@ -2677,6 +2699,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			String info;
 			if (!HstFile::Parse(cand.path, bars, info)) {
 				ReportLn("SKIP sym_id=" + IntStr(id) + ": parse failed " + cand.sym + ": " + info);
+				sec.m1_skip_reason = "source parse failed: " + info;
+				MergeReceipt::TallySkip(rcpt, "source parse failed");
 				skipped++;
 				gi = gj;
 				continue;
@@ -2684,6 +2708,15 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			struct BarByTime {
 				bool operator()(const HstBar& a, const HstBar& b) const { return a.t < b.t; }
 			};
+			// Task #24 (D-MR-3): hygiene counted on the RAW parsed order --
+			// after Sort the pre-sort sequence no longer exists anywhere.
+			sec.bars_parsed = bars.GetCount();
+			for (int bi = 1; bi < bars.GetCount(); bi++) {
+				if (bars[bi].t < bars[bi - 1].t)
+					sec.ordering_violations++;
+				else if (bars[bi].t == bars[bi - 1].t)
+					sec.duplicate_stamps++;
+			}
 			Sort(bars, BarByTime());
 			ReportLn("MERGE TRY sym_id=" + IntStr(id) + " src=" + PathBase(cand.path)
 			         + " group_files=" + IntStr(group_n)
@@ -2702,6 +2735,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			if (seeded_here && off_s == kSeedNoOffset) {
 				ReportLn("SKIP sym_id=" + IntStr(id)
 				         + ": seed epoch offset unavailable -- NO WRITES");
+				sec.m1_skip_reason = "seed epoch offset unavailable";
+				MergeReceipt::TallySkip(rcpt, "seed epoch offset unavailable");
 				skipped++;
 				gi = gj;
 				continue;
@@ -2715,6 +2750,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 						probe_ok = false;
 				if (!probe_ok) {
 					ReportLn("SKIP sym_id=" + IntStr(id) + ": cannot open time/high buffers for probe");
+					sec.m1_skip_reason = "probe buffers unopenable";
+					MergeReceipt::TallySkip(rcpt, "probe buffers unopenable");
 					skipped++;
 					gi = gj;
 					continue;
@@ -2757,6 +2794,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 				if (best_a < 100 || 2 * best_a < 5 * second_a || 2 * best_a < best_hits) {
 					ReportLn("SKIP sym_id=" + IntStr(id)
 					         + ": PROBE WEAK -- no clear price-aligned epoch offset, NO WRITES");
+					sec.m1_skip_reason = "PROBE WEAK -- no clear price-aligned epoch offset, NO WRITES";
+					MergeReceipt::TallySkip(rcpt, "probe weak -- no clear offset");
 					skipped++;
 					gi = gj;
 					continue;
@@ -2771,6 +2810,7 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			long long patched = 0, conflicts = 0, missed_early = 0;
 			int server_done = 0;        // bars consumed by the march (for late-miss audit)
 			bool write_failed = false;
+			int64 last_land = -1;       // task #24: gap census over the landed stream
 			{
 				MergePatchWriter w(cdir);
 				write_failed = !w.ok;
@@ -2795,6 +2835,18 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 						}
 						if (si < bars.GetCount() && bars[si].t + off_s == row_unix) {
 							const HstBar& b = bars[si];
+							// Task #24 (D-MR-2): landed-stream tracking -- every
+							// bar matching a timeline row counts (patched OR conflict).
+							int64 land_t = bars[si].t + off_s;
+							if (last_land >= 0) {
+								long long gd = (long long)(land_t - last_land);
+								if (gd > 60)
+									sec.gap_durs.Add(gd - 60);   // missing minutes
+							}
+							if (sec.span_first < 0)
+								sec.span_first = land_t;
+							sec.span_last = land_t;
+							last_land = land_t;
 							if (code == PROV_IMPORT_REAL_M1)
 								conflicts++;          // histdata outranks the server feed
 							else {
@@ -2810,8 +2862,19 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			} // MergePatchWriter destructor flushes here
 			// Bars the march never reached: beyond the timeline's last key.
 			long long missed_late = bars.GetCount() - server_done;
+			// Task #24: march outcomes into the receipt (rows_in==rows_out:
+			// the merge never changes timeline keys -- stated invariant).
+			sec.rows_in = nrows;
+			sec.rows_out = nrows;
+			sec.accepted = patched;
+			sec.conflicts = conflicts;
+			sec.missed_before = missed_early;
+			sec.missed_after = missed_late;
+			sec.offset_s = off_s;
 			if (write_failed) {
 				ReportLn("SKIP sym_id=" + IntStr(id) + ": value files not writable / stream short");
+				sec.m1_skip_reason = "value files not writable / stream short";
+				MergeReceipt::TallySkip(rcpt, "value files not writable");
 				skipped++;
 				gi = gj;
 				continue;
@@ -2819,6 +2882,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			if (!ValueFilesMatchRows(cdir, nrows)) {
 				ReportLn("PROV WARNING sym_id=" + IntStr(id)
 				         + ": post-patch size check failed -- inspect " + cdir);
+				sec.m1_skip_reason = "post-patch size mismatch";
+				MergeReceipt::TallySkip(rcpt, "post-patch size mismatch");
 				skipped++;
 				gi = gj;
 				continue;
@@ -2843,18 +2908,25 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			if (pw.Rows() != nrows) {
 				ReportLn("PROV WARNING sym_id=" + IntStr(id) + ": writer rows="
 				         + IntStr(pw.Rows()) + " != " + IntStr(nrows) + " -- prov.bin NOT stored");
+				sec.prov_reload = "NOT_STORED";
 			}
 			else if (!pw.Save(cdir)) {
 				ReportLn("PROV WARNING sym_id=" + IntStr(id) + ": prov.bin save failed");
+				sec.prov_reload = "NOT_STORED";
 			}
 			else {
 				Vector<Prov::Run> rt;
 				int rt_rows = 0;
 				String rt_census;
+				bool reload_ok = Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == pw.Rows();
+				// Task #24: prov outcome as the consumer sees it post-reload.
+				sec.prov_reload = reload_ok ? "OK" : "RELOAD FAILED";
+				sec.prov_rows = pw.Rows();
+				sec.prov_runs = pw.Runs().GetCount();
+				sec.prov_census = pw.Census();
 				ReportLn("  PROV M1 sym_id=" + IntStr(id) + " rows=" + IntStr(pw.Rows())
 				         + " runs=" + IntStr(pw.Runs().GetCount()) + " " + pw.Census()
-				         + (Prov::Load(cdir, rt, rt_rows, rt_census) && rt_rows == pw.Rows()
-				            ? " | reload OK" : " | RELOAD FAILED"));
+				         + (reload_ok ? " | reload OK" : " | RELOAD FAILED"));
 			}
 			ReportLn("MERGED sym_id=" + IntStr(id) + " offset_s=" + IntStr(off_s)
 			         + " patched=" + IntStr((int)patched)
@@ -2871,11 +2943,18 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 			if (patched > 0) {
 				for (int k = 0; k < tf_periods.GetCount(); k++) {
 					TfPeriod& tp = tf_periods[k];
+					// Task #24: every TF gets a receipt section -- skips carry
+					// their named reason inline (lab refuses without the log).
+					MergeReceipt::TfSection& ts = sec.tfs.Add();
+					ts.tfi = tp.tfi;
+					ts.name = tp.name;
 					String tfwhy;
 					String tfdir = FindCacheDir(croot, id, tp.tfi, tfwhy);
 					if (tfdir.IsEmpty()) {
 						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 						         + " (" + tp.name + "): " + tfwhy);
+						ts.skip_reason = "tf cache dir missing: " + tfwhy;
+						MergeReceipt::TallySkip(rcpt, "tf cache dir missing");
 						continue;
 					}
 					// Grid = this TF cache's own time column; the merge never
@@ -2886,6 +2965,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 						if (!gs.Open(AppendFileName(tfdir, "0-4-0.bin"))) {
 							ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 							         + ": time column unreadable");
+							ts.skip_reason = "time column unreadable";
+							MergeReceipt::TallySkip(rcpt, "tf time column unreadable");
 							continue;
 						}
 						double g;
@@ -2899,6 +2980,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 					if (!gn) {
 						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 						         + ": empty grid");
+						ts.skip_reason = "empty grid";
+						MergeReceipt::TallySkip(rcpt, "tf empty grid");
 						continue;
 					}
 
@@ -2916,6 +2999,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 					if (!readers_ok) {
 						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 						         + ": merged M1 readers unavailable");
+						ts.skip_reason = "merged M1 readers unavailable";
+						MergeReceipt::TallySkip(rcpt, "tf readers unavailable");
 						continue;
 					}
 
@@ -2923,6 +3008,8 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 					if (!w2.ok) {
 						ReportLn("  TF SKIP sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 						         + ": value files not writable READWRITE");
+						ts.skip_reason = "value files not writable READWRITE";
+						MergeReceipt::TallySkip(rcpt, "tf writer unwritable");
 						continue;
 					}
 					Prov::Writer tpw;
@@ -3038,27 +3125,43 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 						ReportLn("  TF WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 						         + ": rewrote " + IntStr((int)w2.Rows()) + " != grid "
 						         + IntStr(gn) + " rows -- INSPECT " + tfdir);
+						ts.skip_reason = "rewrote != grid rows -- INSPECT";
+						MergeReceipt::TallySkip(rcpt, "tf rewrote != grid rows");
 						continue;
 					}
 
 					if (tpw.Rows() != gn) {
 						ReportLn("  TF PROV WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 						         + ": writer rows=" + IntStr(tpw.Rows()) + " != grid -- prov.bin NOT stored");
+						ts.prov_reload = "NOT_STORED";
 					}
 					else if (!tpw.Save(tfdir)) {
 						ReportLn("  TF PROV WARNING sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 						         + ": prov.bin save failed");
+						ts.prov_reload = "NOT_STORED";
 					}
 					else {
 						Vector<Prov::Run> rtv;
 						int rt_rows = 0;
 						String rt_census;
+						bool tf_reload_ok = Prov::Load(tfdir, rtv, rt_rows, rt_census) &&
+						                    rt_rows == tpw.Rows();
+						ts.prov_reload = tf_reload_ok ? "OK" : "RELOAD FAILED";
+						ts.prov_rows = tpw.Rows();
+						ts.prov_runs = tpw.Runs().GetCount();
+						ts.prov_census = tpw.Census();
 						ReportLn("  TF PROV sym_id=" + IntStr(id) + " tf=" + tp.name
 						         + " rows=" + IntStr(tpw.Rows()) + " runs=" + IntStr(tpw.Runs().GetCount())
 						         + " " + tpw.Census()
-						         + (Prov::Load(tfdir, rtv, rt_rows, rt_census) && rt_rows == tpw.Rows()
-						            ? " | reload OK" : " | RELOAD FAILED"));
+						         + (tf_reload_ok ? " | reload OK" : " | RELOAD FAILED"));
 					}
+					// Task #24: rebuilt TF section as consumers see the output.
+					ts.rebuilt = true;
+					ts.rows_in = consumed;      // M1 constituents folded
+					ts.rows_out = gn;           // rewritten grid rows
+					ts.buckets_total = buckets_total;
+					ts.buckets_applied = buckets_applied;
+					ts.buckets_mixed = buckets_mixed;
 					ReportLn("  TF REBUILT sym_id=" + IntStr(id) + " tf=" + IntStr(tp.tfi)
 					         + " (" + tp.name + ") rows=" + IntStr(gn)
 					         + " buckets=" + IntStr((int)buckets_total)
@@ -3074,7 +3177,25 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 		// Same discipline as ExportToCache: release builds strip typeinfo, the
 		// report line is the only trace. Swallowed so the CLI can still shut
 		// subsystems down and exit -- the audit file records the failure.
+		rcpt.mode = "exception:march threw";
 		ReportLn("MERGE EXCEPTION caught -- aborting merge loop");
+	}
+
+	// Task #24 (D-MR-5): UNCONDITIONAL structured receipt emission beside the
+	// human log -- abort/exception paths included, absence never as signal.
+	rcpt.merged_syms = merged;
+	rcpt.skipped_syms = skipped;
+	rcpt.patches_total = patches_total;
+	rcpt.tf_rebuilt = tf_rebuilt;
+	{
+		FileOut ro(GetOverlookFile("merge-receipt.txt"));
+		if (ro.IsOpen()) {
+			String receipt_text = MergeReceipt::Render(rcpt);
+			ro << receipt_text;
+			ro.Flush();
+			ReportLn("MERGE RECEIPT written tmp\\merge-receipt.txt (" +
+			         IntStr(receipt_text.GetLength()) + " bytes)");
+		}
 	}
 
 	ReportLn("MERGE FINISH merged_syms=" + IntStr(merged) + " skipped=" + IntStr(skipped)

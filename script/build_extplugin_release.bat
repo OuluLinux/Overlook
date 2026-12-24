@@ -72,5 +72,21 @@ rem    uppsrc local root -- no --add-root needed for ExtPlugin/ExtPluginMain)
 "!UPPB!" --umk "!UMK!" --bazaarcore="!BC!" --add-root "!CVNET!" --add-root "!ARIA!" --release ExtPluginMain %*
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (echo [ext-build] FAILED rc=%RC% & exit /b %RC%)
+
+rem -- runtime deploy: umk/uppbuilder have no post-build DLL step, but the
+rem    exe imports libcurl.dll (pulled in transitively by Overlook). Place
+rem    it beside every built ExtPluginMain.exe so debug runs under dbg.exe
+rem    and plain launches both work without PATH surgery. Source mirrors
+rem    the LINK order above: vcpkg's libcurl.lib wins when installed (it is
+rem    first on LIB), else fall back to the repo-vendored pair -- keeps the
+rem    .lib/.dll provenance consistent. Install via: vcpkg install curl.
+set "CURLDLL=%USERPROFILE%\vcpkg\installed\x64-windows\bin\libcurl.dll"
+if not exist "!CURLDLL!" set "CURLDLL=!ROOT!\src\MailClient\lib\LIBCURL.DLL"
+if not exist "!CURLDLL!" (
+	echo [ext-build] warning: no libcurl.dll source found; exe needs it on PATH at run time
+) else (
+	if exist "bin\ExtPluginMain.exe" copy /y "!CURLDLL!" "bin\libcurl.dll" >nul
+	for /d %%d in ("bin\*") do if exist "%%d\ExtPluginMain.exe" copy /y "!CURLDLL!" "%%d\libcurl.dll" >nul
+)
 echo [ext-build] OK -- entrypoint: bin\ExtPluginMain.exe
 endlocal

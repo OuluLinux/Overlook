@@ -79,6 +79,8 @@ file
 	ViewBoundary.cpp,
 	MergeReceipt.h,
 	MergeReceipt.cpp,
+	OverlookEntry.h,
+	PluginReg.h,
 	Indicators.h,
 	Indicators.cpp,
 	Optimizer.h,
@@ -119,10 +121,11 @@ file
 	Martingale.h,
 	Martingale.cpp;
 
+// App ownership moved out (task #35): the GUI_APP_MAIN wrapper and app entry
+// now live in src/OverlookApp; Overlook is library-only. Mainconfig block
+// restored pending parser bisection of "Invalid package".
 mainconfig
 	"" = "GUI MT OVERLOOK_APP",
 	"" = "GUI MT USEMALLOC OVERLOOK_APP",
 	"" = "GUI MT X11 OVERLOOK_APP";
-	// The old "GUI MT SECONDS" variant was removed 2026-12-23: seconds is now
-	// the single canonical period unit, so the flag/no-flag duality is gone.
 

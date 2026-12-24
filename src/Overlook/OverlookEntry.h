@@ -1,7 +1,8 @@
 #ifndef _Overlook_OverlookEntry_h_
 #define _Overlook_OverlookEntry_h_
 
-#include <Core/Core.h>
+#include <CtrlLib/CtrlLib.h>   // GUI_APP_MAIN lives in the Ctrl layer (WinGuiA.h et al),
+                               // NOT in Core -- the OVERLOOK_MAIN macro needs it expanded here
 
 // ============================================================================
 // Embedding entry point (PluginEmbeddingStrategy route 3, mgr memory

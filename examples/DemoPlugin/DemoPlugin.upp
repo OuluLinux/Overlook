@@ -1,0 +1,8 @@
+uses
+	Overlook;
+
+description "Minimal external-style Overlook plugin package (mgr task #35): registers itself via INITBLOCK from its .icpp. Pattern reference for the DecompWallStreet agent and every future external plugin dev.";
+
+file
+	DemoPlugin.h,
+	DemoPlugin.icpp;

@@ -1,0 +1,11 @@
+#include "DemoPlugin.h"
+
+NAMESPACE_UPP
+
+INITBLOCK {
+	// The entire linkage: compiling this .icpp into ANY main binary that uses
+	// this package IS the plugin registration. No manifests, no exports.
+	::Overlook::RegisterOverlookPlugin<DemoPluginHello>();
+}
+
+END_UPP_NAMESPACE

@@ -10,6 +10,8 @@
 #include "OrderRouter.h"     // storage-v2 P8 #33: -orderroute routing-policy verification
 #include "ViewBoundary.h"    // storage-v2 P9 #34: -viewbound rendering-boundary contract verification
 #include "MergeReceipt.h"    // task #24: -mergereceipt structured-receipt builder goldens
+#include "PluginReg.h"       // task #35: external-plugin INITBLOCK registration seam
+#include "OverlookEntry.h"   // task #35: declares StartOverlook + OVERLOOK_MAIN for embedders
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // For GetTickCount, GetLocalTime, wsprintfA (Win32 timing + timestamp)
@@ -967,9 +969,15 @@ namespace Overlook {
 void StartOverlook() {
 	//GenerateNets();
 	WriteKeepalive();
-	
+
 	TestLockMacro();
 	SetIniFile(GetOverlookFile("overlook.ini"));
+
+	// External-plugin seam (task #35): run INITBLOCK-registered plugins from
+	// linked packages before any loader/dialog work runs. (::Overlook via
+	// the file-top `using namespace Overlook`; PluginReg.h is fully
+	// Upp::-qualified so it parses at any include scope.)
+	RunOverlookPlugins();
 	
 	// Set persistent starting time
 	if (Config::start_time == 0) {
@@ -1379,6 +1387,9 @@ void StartOverlook() {
 
 } // namespace Overlook
 
-GUI_APP_MAIN {
-	StartOverlook();
-}
+// NOTE (task #35): the GUI_APP_MAIN wrapper used to live here. App-ownership
+// moved OUT of this package: the standalone exe entry is src/OverlookApp/Main.cpp
+// (three lines: include OverlookEntry.h + OVERLOOK_MAIN), and external devs
+// replicate that shape in examples/PluginMain. This package now ships the
+// library only -- no main(), no mainconfig; building the app = building one
+// of those main packages against it.

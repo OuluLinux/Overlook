@@ -1,0 +1,11 @@
+uses
+	Overlook,
+	DemoPlugin;
+
+description "External-style MAIN package demo (mgr task #35): includes the Overlook pkg + a plugin pkg, boots via OVERLOOK_MAIN. This is the minimal-effort shape every external dev copies.";
+
+file
+	Main.cpp;
+
+mainconfig
+	"" = "GUI";

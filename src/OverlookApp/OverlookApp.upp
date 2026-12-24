@@ -1,0 +1,14 @@
+uses
+	Overlook;
+
+description "Standalone Overlook application entry -- owns GUI_APP_MAIN so the Overlook pkg itself stays app-agnostic and embeddable (mgr task #35 / PluginEmbeddingStrategy route 3). Build target: src\OverlookApp.";
+
+file
+	Main.cpp;
+
+mainconfig
+	"" = "GUI MT OVERLOOK_APP",
+	"" = "GUI MT USEMALLOC OVERLOOK_APP",
+	"" = "GUI MT X11 OVERLOOK_APP";
+	// The old "GUI MT SECONDS" variant was removed 2026-12-23: seconds is now
+	// the single canonical period unit, so the flag/no-flag duality is gone.

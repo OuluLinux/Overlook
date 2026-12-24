@@ -195,6 +195,44 @@ public:
 
 };
 
+
+// Global Variables window (Tools > Global Variables, F3) -- G4. Model surface
+// dialog.globalVariables (v0.5, PARTIAL capture): ArrayCtrl with Variable /
+// Value / Time columns + user-stated Add/Delete/Close button set. The OCR'd
+// 'Delete' token on the row band stayed unresolved in the model (VERIFICATIONS
+// §I), so Delete lives in the bottom bar only. Store: tmp\global-variables.txt
+// (tab-separated name/value/epoch-seconds lines) -- entries survive sessions.
+// Storage uses parallel vectors instead of Vector<custom struct>: this fork's
+// relocation assert rejects guest-dirty members in containers (G2 lesson).
+class GlobalVariablesWindow : public TopWindow {
+
+	// Vars
+	ArrayCtrl glist;
+	EditString nameField, valueField;   // EditString is WString-based in this fork
+	Button addBtn, deleteBtn, closeBtn;
+
+	Index<String> names;    // unique variable names (Index enforces uniqueness)
+	Vector<String> values;  // parallel to names
+	Vector<int64>  times;   // creation/update time, epoch seconds
+
+	void LoadStore();
+	void SaveStore();
+	void SyncFromControls();   // list cells -> values (picks up Value-column edits)
+	void FillList();
+	void DoAdd();
+	void DoDelete();
+
+public:
+
+	// Ctors
+	typedef GlobalVariablesWindow CLASSNAME;
+	GlobalVariablesWindow();
+
+	virtual bool Key(dword key, int count);
+	void DoClose() {Close();}
+
+};
+
 }
 
 

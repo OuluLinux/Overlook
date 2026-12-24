@@ -447,7 +447,7 @@ void Overlook::ToolMenu(Bar& bar) {
 	bar.Add("Run Script", THISBACK(RunScript)).Key(K_F5);   // Overlook-specific, not in model
 	bar.Separator();
 	bar.Add("History Center", THISBACK(HistoryCenter));
-	bar.Add(false, "Global Variables", Callback()).Key(K_F3);
+	bar.Add(true, "Global Variables", THISBACK(GlobalVariables)).Key(K_F3);   // G4: was inert stub; now opens the dialog
 	bar.Add(false, "MetaQuotes Language Editor", Callback()).Key(K_F4);
 	bar.Separator();
 	bar.Add("Options", THISBACK(Options)).Key(K_CTRL|K_O);
@@ -590,6 +590,13 @@ void Overlook::ChartProperties() {
 	dlg.Run();
 	if (dlg.Applied())
 		c->SetTheme(dlg.GetResult());
+}
+
+void Overlook::GlobalVariables() {
+	// G4: modelled Tools > Global Variables window (F3). CRUD store persists to
+	// tmp\global-variables.txt across sessions (see Dialogs.cpp for the format).
+	GlobalVariablesWindow dlg;
+	dlg.Run();
 }
 
 void Overlook::NewOrder() {

@@ -726,4 +726,171 @@ bool ChartPropertiesWindow::Key(dword key, int count) {
 	return false;
 }
 
+// ============================================================================
+// G4 Global Variables (Tools > Global Variables / F3)
+//
+// Model surface dialog.globalVariables v0.5 (PARTIAL capture): ArrayCtrl with
+// Variable/Value/Time columns; user-stated Add/Delete/Close button bar. The
+// stray 'Delete' OCR token on the row band is unresolved in the model
+// (VERIFICATIONS §I) -> treated as the bottom-bar Delete, nothing inline.
+//
+// Persistence: tmp\global-variables.txt -- tab-separated lines of
+//   name <TAB> value <TAB> epoch_seconds
+// Deliberately dumb and human-diffable, same shape as the other runtime state
+// files (chart-theme.ini, marketwatch.ini). Epoch seconds parse via StrInt
+// (int-wide; good until 2038 -- noted, acceptable for a diagnostics store).
+// Names/values are sanitized of TAB/newline at entry time so the line format
+// cannot be corrupted by input.
+// ============================================================================
+
+static String GvSanitize(String s) {
+	s.Replace("\t", " ");   // fork's String::Replace takes strings, not chars
+	s.Replace("\n", " ");
+	s.Replace("\r", " ");
+	return s;
+}
+
+// Display form matches the model's sample ("2026.12.23 18:29:14"). Format()
+// literals stay non-alphabetic throughout -- this fork's Format mis-parses
+// conversions adjacent to letters (see Aria T7 finding).
+static String GvTimeText(int64 tsec) {
+	if (!tsec) return "";
+	Time t;
+	t.Set(tsec);
+	String s = Format("%04d.%02d.%02d", (int)t.year, (int)t.month, (int)t.day);
+	s.Cat(' ');
+	s += Format("%02d:%02d:%02d", (int)t.hour, (int)t.minute, (int)t.second);
+	return s;
+}
+
+GlobalVariablesWindow::GlobalVariablesWindow() {
+	Title("Global Variables");
+	SetRect(Size(627, 367));   // model capture size (dialog.globalVariables)
+	Zoomable(false);           // fixed layout; bottom-band anchors assume this size
+
+	glist.AddColumn("Variable").NoEdit();   // names are immutable after creation (MT4 rule)
+	glist.AddColumn("Value");
+	glist.AddColumn("Time").NoEdit();
+	glist.ColumnWidths("3 2 2");
+	Add(glist.HSizePos(8, 8).VSizePos(8, 92));
+
+	// Bottom band: two input rows + button row. Upp:: qualified -- OverlookCore
+	// defines its own Overlook::Label which would shadow the widget (G2 lesson).
+	Upp::Label lblName, lblVal;
+	lblName.SetLabel("Variable");
+	lblVal.SetLabel("Value");
+	addBtn.SetLabel("Add");
+	deleteBtn.SetLabel("Delete");
+	closeBtn.SetLabel("Close");
+	addBtn.WhenAction = THISBACK(DoAdd);
+	deleteBtn.WhenAction = THISBACK(DoDelete);
+	closeBtn.WhenAction = [=] { Close(); };
+	Add(lblName.BottomPos(58, 24).LeftPos(8, 68));
+	Add(nameField.BottomPos(58, 24).LeftPos(80, 300));
+	Add(lblVal.BottomPos(32, 24).LeftPos(8, 68));
+	Add(valueField.BottomPos(32, 24).LeftPos(80, 300));
+	Add(addBtn.RightPos(196, 90).BottomPos(6, 24));
+	Add(deleteBtn.RightPos(102, 90).BottomPos(6, 24));
+	Add(closeBtn.RightPos(8, 90).BottomPos(6, 24));
+
+	LoadStore();
+	FillList();
+}
+
+void GlobalVariablesWindow::LoadStore() {
+	names.Clear();
+	values.Clear();
+	times.Clear();
+	String s = LoadFile(GetOverlookFile("global-variables.txt"));
+	Vector<String> lines = Split(s, '\n');
+	for(int i = 0; i < lines.GetCount(); i++) {
+		if (!lines[i].GetCount()) continue;
+		Vector<String> f = Split(lines[i], '\t');
+		if (f.GetCount() < 3) continue;
+		int q = names.Find(f[0]);
+		if (q >= 0) continue;             // duplicate name in file: first wins
+		q = names.FindAdd(f[0]);
+		values.Add(f[1]);
+		times.Add(StrInt(f[2]));          // int-wide epoch parse; see header note
+	}
+}
+
+void GlobalVariablesWindow::SaveStore() {
+	FileOut f(GetOverlookFile("global-variables.txt"));
+	if (!f) return;
+	for(int i = 0; i < names.GetCount(); i++)
+		f << names[i] << "\t" << values[i] << "\t" << AsString((int64)times[i]) << "\n";
+}
+
+// Value-column edits live in the cells until committed back here; Delete and
+// Close both sync first so no edit is lost.
+void GlobalVariablesWindow::SyncFromControls() {
+	for(int i = 0; i < glist.GetCount() && i < values.GetCount(); i++)
+		values[i] = (String)glist.Get(i, 1);   // Value has operator String() in this fork
+}
+
+void GlobalVariablesWindow::FillList() {
+	glist.Clear();
+	glist.SetCount(names.GetCount());
+	for(int i = 0; i < names.GetCount(); i++) {
+		glist.Set(i, 0, names[i]);
+		glist.Set(i, 1, values[i]);
+		glist.Set(i, 2, GvTimeText(times[i]));
+	}
+}
+
+void GlobalVariablesWindow::DoAdd() {
+	String nm = GvSanitize(nameField.GetText().ToString());   // EditString holds WString
+	String vl = GvSanitize(valueField.GetText().ToString());
+	if (!nm.GetCount()) {
+		LOG("GlobalVariables: empty name rejected");
+		return;
+	}
+	if (names.Find(nm) >= 0) {
+		LOG("GlobalVariables: duplicate name rejected: " + nm);
+		return;
+	}
+	names.FindAdd(nm);
+	values.Add(vl);
+	times.Add(GetSysTime().Get());
+	SaveStore();
+	FillList();
+	nameField.SetText("");
+	valueField.SetText("");
+}
+
+void GlobalVariablesWindow::DoDelete() {
+	SyncFromControls();
+	int i = glist.GetCursor();
+	if (i < 0 || i >= names.GetCount()) return;
+	// Rebuild minus row i across all three containers. N is tiny; rebuild beats
+	// positional-removal surgery on Index + two Vectors kept in lockstep.
+	Index<String> nn;
+	Vector<String> vv;
+	Vector<int64> tt;
+	for(int k = 0; k < names.GetCount(); k++) {
+		if (k == i) continue;
+		nn.Add(names[k]);
+		vv.Add(values[k]);
+		tt.Add(times[k]);
+	}
+	// Move-assign via pick(): copy assignment is deleted on Index/Vector here
+	// (user-defined move ctor), and Index's member Swap is private.
+	names = pick(nn);
+	values = pick(vv);
+	times = pick(tt);
+	SaveStore();
+	FillList();
+}
+
+bool GlobalVariablesWindow::Key(dword key, int count) {
+	if (key == K_ESCAPE) {
+		SyncFromControls();
+		SaveStore();
+		DoClose();
+		return true;
+	}
+	return false;
+}
+
 }

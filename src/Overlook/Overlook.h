@@ -170,6 +170,7 @@ public:
 	void NewOrder();
 	void RunScript();
 	void HistoryCenter();
+	void GlobalVariables();
 	void Options();
 	void TileWindow();
 	void TileWindowVert();

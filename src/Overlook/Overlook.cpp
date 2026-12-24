@@ -178,14 +178,34 @@ void Overlook::MainMenu(Bar& bar) {
 	bar.Add("Help", THISBACK(HelpMenu));
 }
 
+// ============================================================================
+// G1 menubar-stub pass (2026-12-24, per Seppo: "The whole menubar should be
+// made already as stub. Implementation later."). Source of truth: MT4 GUI
+// model v0.7 screens/menu-*.xml (item order + separators reproduced exactly).
+// Convention:
+//   - Items WITHOUT a working Overlook counterpart are added DISABLED
+//     (grey, inert) -- they mark the planned surface; the implementation
+//     phase wires them one by one.
+//   - Items WITH working Overlook behavior keep their handlers/keys/labels
+//     untouched (keep-existing rule), placed at their model positions.
+//   - Group titles the captures did not show are INFERRED from MT4 domain
+//     knowledge and flagged inline (verification checklist pending).
+//   - Accel texts follow the model where they do not collide with an existing
+//     working Overlook binding; collisions are noted inline and left unset.
+// ============================================================================
+
 void Overlook::FileMenu(Bar& bar) {
+	bar.Add(false, "New Chart", Callback());
+	bar.Add(false, "Open Offline", Callback());
+	// Model shows a submenu marker here but no modeled target surface -> inert command stub.
+	bar.Add(false, "Open Deleted", Callback());
 	bar.Sub("Profiles", [=](Bar& bar) {
 		bar.Add("Save As", THISBACK(SaveProfile));
 		bar.Separator();
 		bar.Add("Load default advisor profile", THISBACK(LoadAdvisorProfile));
 		bar.Add("Load open order charts", THISBACK(LoadOpenOrderCharts));
 		bar.Separator();
-		
+
 		String profile_dir = GetOverlookFile("Profiles");
 		RealizeDirectory(profile_dir);
 		FindFile ff;
@@ -197,13 +217,51 @@ void Overlook::FileMenu(Bar& bar) {
 				bar.Add(fname, THISBACK1(SetProfileFromFile, path));
 		} while (ff.Next());
 	});
+	// Model accel Ctrl+F4 duplicates the working Window-menu "Close Window" binding;
+	// shown here for parity, inert while the item is disabled.
+	bar.Add(false, "Close", Callback()).Key(K_CTRL | K_F4);
+	bar.Add(false, "Save As", Callback()).Key(K_CTRL | K_S);
+	bar.Add(false, "Save As Picture...", Callback());
+	bar.Separator();
+	bar.Add(false, "Open Data Folder", Callback());
+	bar.Separator();
+	bar.Add(false, "Open an Account", Callback());
+	bar.Add(false, "Login to Trade Account", Callback());
+	bar.Add(false, "Login to Web Trader", Callback());
+	bar.Add(false, "Login to MQL5.community", Callback());
+	bar.Separator();
+	bar.Add(false, "Print Setup...", Callback());
+	bar.Add(false, "Print Preview", Callback());
+	bar.Add(false, "Print...", Callback()).Key(K_CTRL | K_P);
 	bar.Separator();
 	bar.Add("Exit", THISBACK(Exit));
 }
 
 void Overlook::ViewMenu(Bar& bar) {
-	
+	// Model order first (G1 stub pass); checkmark STATES deferred to the
+	// implementation phase (disabled stubs cannot carry meaningful checks yet).
+	// Model shows Languages as a submenu with no modeled target -> inert command stub.
+	bar.Add(false, "Languages", Callback());
+	bar.Separator();
+	bar.Sub("Toolbars", [](Bar& b) {
+		b.Add(false, "Customize", Callback());
+	});
+	bar.Add(false, "Status Bar", Callback());
+	bar.Add(false, "Charts Bar", Callback());
+	bar.Separator();
+	// Accels per model; several may duplicate working Overlook panel toggles
+	// bound elsewhere -- harmless while these items stay disabled, revisit when wired.
+	bar.Add(false, "Symbols", Callback()).Key(K_CTRL | K_U);
+	bar.Add(false, "Market Watch", Callback()).Key(K_CTRL | K_M);
+	bar.Add(false, "Data Window", Callback()).Key(K_CTRL | K_D);
+	bar.Add(false, "Navigator", Callback()).Key(K_CTRL | K_N);
+	bar.Add(false, "Terminal", Callback()).Key(K_CTRL | K_T);
+	bar.Add(false, "Strategy Tester", Callback()).Key(K_CTRL | K_R);
+	bar.Add(false, "Chats", Callback()).Key(K_ALT | K_M);
+	bar.Separator();
 	bar.Add("Full Screen", THISBACK(ToggleFullScreen)).Key(K_F11);
+
+	// --- Overlook-specific working entries (keep-existing rule) ---
 	bar.Separator();
 	bar.Add("Speculation view", THISBACK(OpenSpeculation)).Key(K_F2);
 	bar.Separator();
@@ -226,35 +284,215 @@ void Overlook::ViewMenu(Bar& bar) {
 }
 
 void Overlook::InsertMenu(Bar& bar) {
-	
+	// G1 stub pass: full Insert subtree from model v0.7. Root group titles were
+	// NOT captured (VERIFICATIONS open question); Lines/Channels/Gann/Fibonacci/
+	// Shapes/Marks are INFERRED from MT4 domain knowledge -- pending confirmation.
+	// The indicator root's extra leading rows in the capture are a flagged
+	// "phantom row" anomaly and are deliberately not modeled. All leaves inert.
+	bar.Sub("Indicators", [](Bar& b) {
+		b.Sub("Trend", [](Bar& sb) {
+			sb.Add(false, "Average Directional Movement Index", Callback());
+			sb.Add(false, "Bollinger Bands", Callback());
+			sb.Add(false, "Envelopes", Callback());
+			sb.Add(false, "Ichimoku Kinko Hyo", Callback());
+			sb.Add(false, "Moving Average", Callback());
+			sb.Add(false, "Parabolic SAR", Callback());
+			sb.Add(false, "Standard Deviation", Callback());
+		});
+		b.Sub("Oscillators", [](Bar& sb) {
+			sb.Add(false, "Average True Range", Callback());
+			sb.Add(false, "Bears Power", Callback());
+			sb.Add(false, "Bulls Power", Callback());
+			sb.Add(false, "Commodity Channel Index", Callback());
+			sb.Add(false, "DeMarker", Callback());
+			sb.Add(false, "Force Index", Callback());
+			sb.Add(false, "MACD", Callback());
+			sb.Add(false, "Momentum", Callback());
+			sb.Add(false, "Moving Average of Oscillator", Callback());
+			sb.Add(false, "Relative Strength Index", Callback());
+			sb.Add(false, "Relative Vigor Index", Callback());
+			sb.Add(false, "Stochastic Oscillator", Callback());
+			sb.Add(false, "Williams' Percent Range", Callback());
+		});
+		b.Sub("Volumes", [](Bar& sb) {
+			sb.Add(false, "Accumulation/Distribution", Callback());
+			sb.Add(false, "Money Flow Index", Callback());
+			sb.Add(false, "On Balance Volume", Callback());
+			sb.Add(false, "Volumes", Callback());
+		});
+		b.Sub("Bill Williams", [](Bar& sb) {
+			sb.Add(false, "Accelerator Oscillator", Callback());
+			sb.Add(false, "Alligator", Callback());
+			sb.Add(false, "Awesome Oscillator", Callback());
+			sb.Add(false, "Fractals", Callback());
+			sb.Add(false, "Gator Oscillator", Callback());
+			sb.Add(false, "Market Facilitation Index", Callback());
+		});
+		// Custom group = install-specific indicator list captured on this terminal
+		// (model status: partial); rows kept as labels only.
+		b.Sub("Custom", [](Bar& sb) {
+			sb.Add(false, "Accelerator", Callback());
+			sb.Add(false, "Accumulation", Callback());
+			sb.Add(false, "Alligator", Callback());
+			sb.Add(false, "ATR", Callback());
+			sb.Add(false, "Awesome", Callback());
+			sb.Add(false, "Bands", Callback());
+			sb.Add(false, "Bears", Callback());
+			sb.Add(false, "Bulls", Callback());
+			sb.Add(false, "CCI", Callback());
+			sb.Add(false, "Custom Moving Averages", Callback());
+			sb.Add(false, "SimplePanel", Callback());
+			sb.Add(false, "Heiken Ashi", Callback());
+			sb.Add(false, "Ichimoku", Callback());
+			sb.Add(false, "iExposure", Callback());
+			sb.Add(false, "MACD", Callback());
+			sb.Add(false, "Momentum", Callback());
+			sb.Add(false, "OsMA", Callback());
+			sb.Add(false, "Parabolic", Callback());
+			sb.Add(false, "RSI", Callback());
+			sb.Add(false, "Stochastic", Callback());
+			sb.Add(false, "Zigzag", Callback());
+		});
+	});
+	// --- object-tool groups (seed set for the graph-object model + MQL hook, G5) ---
+	bar.Sub("Lines", [](Bar& b) {
+		b.Add(false, "Vertical Line", Callback());
+		b.Add(false, "Horizontal Line", Callback());
+		b.Add(false, "Trendline", Callback());
+		// Capture reads "Trendline by Sngle" (OCR-verbatim); corrected spelling here.
+		b.Add(false, "Trendline by Single", Callback());
+	});
+	bar.Sub("Channels", [](Bar& b) {
+		b.Add(false, "Fibonacci", Callback());
+		b.Add(false, "Linear Regression", Callback());
+		b.Add(false, "Equidistant", Callback());
+		b.Add(false, "Standard Deviation", Callback());
+	});
+	bar.Sub("Gann", [](Bar& b) {
+		b.Add(false, "Gann Line", Callback());
+		b.Add(false, "Gann Fan", Callback());
+		b.Add(false, "Gann Grid", Callback());
+	});
+	bar.Sub("Fibonacci", [](Bar& b) {
+		b.Add(false, "Retracement", Callback());
+		b.Add(false, "Time Zones", Callback());
+		b.Add(false, "Fan", Callback());
+		b.Add(false, "Arcs", Callback());
+		b.Add(false, "Expansion", Callback());
+	});
+	bar.Sub("Shapes", [](Bar& b) {
+		b.Add(false, "Rectangle", Callback());
+		b.Add(false, "Triangle", Callback());
+		b.Add(false, "Ellipse", Callback());
+	});
+	bar.Sub("Marks", [](Bar& b) {
+		b.Add(false, "Thumbs Up", Callback());
+		b.Add(false, "Thumbs Down", Callback());
+		b.Add(false, "Arrow Up", Callback());
+		b.Add(false, "Arrow Down", Callback());
+		b.Add(false, "Stop Sign", Callback());
+		b.Add(false, "Check Sign", Callback());
+		b.Add(false, "Left Price Label", Callback());
+		b.Add(false, "Right Price Label", Callback());
+	});
 }
 
 void Overlook::ChartMenu(Bar& bar) {
-	
+	// G1 stub pass, model order. Model accel for Properties... is F5, which
+	// collides with the working Tools>Run Script binding -> left unset (keep-existing).
+	bar.Add(false, "Indicators List", Callback()).Key(K_CTRL | K_I);
+	// Model shows Objects as a submenu; no modeled target surface -> inert command stub.
+	bar.Add(false, "Objects", Callback());
+	bar.Separator();
+	bar.Add(false, "Bar Chart", Callback()).Key(K_ALT | K_1);
+	bar.Add(false, "Candlesticks", Callback()).Key(K_ALT | K_2);
+	bar.Add(false, "Line Chart", Callback()).Key(K_ALT | K_3);
+	bar.Add(false, "Foreground Chart", Callback());
+	bar.Separator();
+	bar.Sub("Timeframes", [](Bar& b) {
+		b.Add(false, "5 Minutes", Callback());
+		b.Add(false, "15 Minutes", Callback());
+		b.Add(false, "30 Minutes", Callback());
+		b.Add(false, "1 Hour", Callback());
+		b.Add(false, "4 Hours", Callback());
+		b.Add(false, "Daily", Callback());
+		b.Add(false, "Weekly", Callback());
+		b.Add(false, "Monthly", Callback());
+	});
+	// Template cascade: capture also listed install-specific saved-template names
+	// (runtime content, not model truth) -- only the three commands are stubbed.
+	bar.Sub("Template", [](Bar& b) {
+		b.Add(false, "Save Template...", Callback());
+		b.Add(false, "Load Template...", Callback());
+		b.Add(false, "Remove Template", Callback());
+	});
+	bar.Add(false, "Refresh", Callback());
+	bar.Separator();
+	bar.Add(false, "Grid", Callback()).Key(K_CTRL | K_G);
+	bar.Add(false, "Volumes", Callback()).Key(K_CTRL | K_L);
+	bar.Add(false, "Auto Scroll", Callback());
+	bar.Add(false, "Chart Shift", Callback());
+	bar.Separator();
+	bar.Add(false, "Zoom In", Callback()).Key('+');
+	bar.Add(false, "Zoom Out", Callback()).Key('-');
+	bar.Add(false, "Step by Step", Callback()).Key(K_F12);
+	bar.Separator();
 	bar.Add("Properties", THISBACK(ChartProperties));
 }
 
 void Overlook::ToolMenu(Bar& bar) {
+	// G1 stub pass. Model accel for History Center is F2 -- collides with the
+	// working View>Speculation view binding -> left unset (keep-existing).
 	bar.Add("New Order", THISBACK(NewOrder)).Key(K_F9);
-	bar.Add("Run Script", THISBACK(RunScript)).Key(K_F5);
+	bar.Add("Run Script", THISBACK(RunScript)).Key(K_F5);   // Overlook-specific, not in model
 	bar.Separator();
 	bar.Add("History Center", THISBACK(HistoryCenter));
+	bar.Add(false, "Global Variables", Callback()).Key(K_F3);
+	bar.Add(false, "MetaQuotes Language Editor", Callback()).Key(K_F4);
 	bar.Separator();
 	bar.Add("Options", THISBACK(Options)).Key(K_CTRL|K_O);
 }
 
 void Overlook::WindowMenu(Bar& bar) {
+	// G1 stub pass, model order; existing Tile/Close entries keep handlers+keys
+	// (note: both tile entries sharing Alt+R is a pre-existing quirk, untouched).
+	bar.Add(false, "New Window", Callback());
+	bar.Separator();
 	bar.Add("Tile Windows", THISBACK(TileWindow)).Key(K_ALT|K_R);
+	bar.Add(false, "Cascade", Callback());
+	bar.Add(false, "Tile Horizontally", Callback());
 	bar.Add("Tile Windows vertically", THISBACK(TileWindowVert)).Key(K_ALT|K_R);
+	bar.Add(false, "Arrange Icons", Callback());
 	bar.Separator();
 	bar.Add("Close Window", THISBACK(CloseWindow)).Key(K_CTRL|K_F4);
 }
 
 void Overlook::HelpMenu(Bar& bar) {
+	// G1 stub pass, model order. Submenu markers without modeled targets
+	// (Video Guides, the four mobile apps) -> inert command stubs.
 	bar.Add("Help Topics", THISBACK(HelpTopics)).Key(K_F1);
+	bar.Add(false, "What's New", Callback());
+	bar.Add(false, "Video Guides", Callback());
 	bar.Separator();
+	bar.Add(false, "MQL5 Website", Callback());
+	bar.Add(false, "MQL5 Web Trader", Callback());
+	bar.Add(false, "MQL5 Documentation", Callback());
+	bar.Add(false, "MQL5 Articles", Callback());
+	bar.Add(false, "MQL5 Code Base", Callback());
+	bar.Add(false, "MQL5 Jobs", Callback());
+	bar.Add(false, "MQL5 Market", Callback());
+	bar.Add(false, "MQL5 Signals", Callback());
+	bar.Add(false, "MQL5 Forum", Callback());
+	bar.Add(false, "MQL5 Virtual Hosting", Callback());
+	bar.Separator();
+	bar.Add(false, "MetaTrader 4 Mobile", Callback());
+	bar.Add(false, "MetaTrader 5 Mobile", Callback());
+	bar.Add(false, "Economic Calendar Mobile", Callback());
+	bar.Add(false, "MQL5 Messenger Mobile", Callback());
+	bar.Separator();
+	bar.Add(false, "Check MetaTrader 5 Updates", Callback());
 	bar.Add("About", THISBACK(About));
-	
+
 }
 
 void Overlook::SubBar(Bar& bar) {

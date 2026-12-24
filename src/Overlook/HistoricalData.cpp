@@ -4339,6 +4339,13 @@ static bool OndemandBuildSlotInner(int sym_id, int tf_id, String& why) {
 		String src_dir;
 		String venue;
 		int matches = 0;
+		bool alias_match = false;
+
+		// PASS 1 -- exact name. The daemon writes store dirs from the
+		// askbid.bin wire symbol field, which MT4Connection.mq4 StoreAskBid()
+		// TRUNCATES to min(6, len) chars ("Write 6 first characters..."). So
+		// every symbol longer than 6 chars (XAUUSD_i -> XAUUSD, Santander ->
+		// Santan) can never exact-match sys.GetSymbol() and pass 2 exists.
 		FindFile ff(AppendFileName(root, "*"));
 		while (ff) {
 			if (ff.IsFolder()) {
@@ -4351,6 +4358,46 @@ static bool OndemandBuildSlotInner(int sym_id, int tf_id, String& why) {
 				}
 			}
 			ff.Next();
+		}
+
+		if (matches == 0) {
+			// PASS 2 -- wire-truncation alias: a stored name qualifies iff it
+			// is exactly the wire-width prefix of THIS symbol (wire always
+			// writes min(6, len) chars, so shorter prefixes like "EUR" for
+			// "EURUSD" must NOT match). Ambiguity guard right after: if any
+			// OTHER system symbol truncates to the same key (e.g. EURUSD and
+			// EURUSD_i both present), the store's instrument is unknowable --
+			// named refusal instead of a silent wrong join.
+			int L = sym.GetCount() < 6 ? sym.GetCount() : 6;
+			String want = sym.Left(L);
+			FindFile ff2(AppendFileName(root, "*"));
+			while (ff2) {
+				if (ff2.IsFolder()) {
+					String v, s;
+					int g;
+					if (SeedSubm1ParseName(ff2.GetName(), v, s, g) && g == 1 &&
+					    s.GetCount() == L && s == want) {
+						matches++;
+						src_dir = ff2.GetPath();
+						venue = v;
+						alias_match = true;
+					}
+				}
+				ff2.Next();
+			}
+			if (matches > 0) {
+				System& sysA = GetSystem();
+				for (int j = 0; j < sysA.GetSymbolCount(); j++) {
+					if (j == sym_id) continue;
+					const String& other = sysA.GetSymbol(j);
+					int LJ = other.GetCount() < 6 ? other.GetCount() : 6;
+					if (LJ == L && other.Left(L) == want) {
+						why = Format("ambiguous truncated-name store under %s: also reachable as %s",
+						             root, other);
+						return false;
+					}
+				}
+			}
 		}
 		if (matches == 0) {
 			why = "no S1 store for " + sym;

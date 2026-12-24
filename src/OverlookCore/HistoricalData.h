@@ -71,7 +71,15 @@ public:
 	// for M1, full sequential rewrite for the TF rebuilds. Idempotent.
 	// only_sym_id >= 0 restricts the whole sweep to that one symbol (used
 	// for staged verification of the seeding path).
-	void MergeServerHistory(const String& hst_dir, int only_sym_id = -1);
+	// forced_off_s: supply the server epoch offset EXPLICITLY (seconds, e.g.
+	// -25200 = the twice price-gate-verified Weltrade -7h) and the seeding
+	// path skips ProbeSeedOffset entirely. Needed because the pre-measurement
+	// compares candidate .hst prices against the TEMPLATE's columns -- for
+	// MT4-only symbols with no same-family twin nothing can ever agree, which
+	// disables seeding run-wide even though the terminal clock offset is a
+	// server-wide constant. Default sentinel keeps the measured behavior.
+	void MergeServerHistory(const String& hst_dir, int only_sym_id = -1,
+	                        int forced_off_s = 2147483647);
 
 private:
 	// P3 seeding (MT4-only symbols): materialize grid-aligned cache dirs

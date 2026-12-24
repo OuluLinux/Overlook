@@ -2508,7 +2508,8 @@ int HistoricalDataImport::SeedEnsureCaches(const String& croot, int sym_id, int 
 	return nrows;
 }
 
-void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sym_id) {
+void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sym_id,
+                                              int forced_off_s) {
 	g_import_report = new FileOut(GetOverlookFile("merge-report.txt"));
 	ReportLn("MERGE START dir=" + hst_dir);
 
@@ -2523,6 +2524,16 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 	int seed_template_id = -1;
 	int g_seed_off = kSeedNoOffset;
 	bool seed_off_measured = false;
+	// Explicit-offset override (see HistoricalData.h): the terminal clock
+	// offset is a server-wide property, so a caller-supplied value stands in
+	// for the one-time template price probe -- which can never agree for
+	// cross-family candidates and would otherwise disable seeding run-wide.
+	if (forced_off_s != 2147483647) {
+		g_seed_off = forced_off_s;
+		seed_off_measured = true;
+		ReportLn("MERGE: FORCED seed epoch offset " + IntStr(forced_off_s)
+		         + "s supplied -- ProbeSeedOffset bypassed");
+	}
 	const int64 EPOCH1970 = Time(1970, 1, 1).Get();
 
 	try {

@@ -138,6 +138,7 @@ static int CliRunRepl() {
 		{ "orderroute",   "order-routing policy goldens" },
 		{ "viewbound",    "rendering-boundary goldens" },
 		{ "mergereceipt", "merge receipt builder goldens" },
+		{ "merge",        "merge [dir] [--sym id] [--offset secs] -- overlay server .hst history onto caches" },
 	};
 	for (int i = 0; i < sizeof(kVerbs) / sizeof(kVerbs[0]); i++) {   // no ArrayCount in this fork
 		String name(kVerbs[i].name);
@@ -229,7 +230,15 @@ CONSOLE_APP_MAIN {
 					if (t[1] == kKeys[k]) { registered = true; break; }
 			}
 			if (!registered) {
-				t = t.Mid(1);   // "-venues" -> "venues"; ExecuteVerb re-strips harmlessly
+				// Only SINGLE-dash legacy spellings get de-dashed. Unregistered
+				// "--name" tokens pass through verbatim: stop_on_positional means
+				// Parse() never inspects anything past the verb positional, so
+				// verb-level options like "merge --offset -25200" survive intact
+				// (de-dashing them would also eat the sign of negative values).
+				if (t[1] != '-' && !IsDigit(t[1]))
+					t = t.Mid(1);   // "-venues" -> "venues"; ExecuteVerb re-strips harmlessly.
+				                 // Digit-following dashes are NEGATIVE NUMBERS ("--offset -25200")
+				                 // -- de-dashing would silently flip their sign.
 			}
 		}
 		norm.Add(t);

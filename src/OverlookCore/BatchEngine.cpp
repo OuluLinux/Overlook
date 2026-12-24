@@ -1260,7 +1260,8 @@ int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last
 		Cout() << "verbs: dump SYM TF | stats SYM TF | names | cap [file] [SYMBOL]"
 		       << " | venues | hstinfo [dir] | codecbench | l1bench | v2rt | v2audit"
 		       << " | l1wire | subm1bench | s1rec | s1derive | winpolicy | scratchbench"
-		       << " | indcache | orderroute | viewbound | mergereceipt\n";
+		       << " | indcache | orderroute | viewbound | mergereceipt"
+		       << " | merge [dir] [--sym id] [--offset secs]\n";
 		return 1;
 	}
 	String v = DiagUpper(tokens[0]);
@@ -1279,6 +1280,36 @@ int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last
 		return NamesRun(rest);
 	if (v == "CAP")
 		return CapRun(rest);
+	// Server-history overlay onto the imported/skeleton caches -- the same
+	// MergeServerHistory call the GUI exe reaches via "-merge [dir]" after
+	// System::Init (BootAndRunPhases). Boots lazily here like dump/stats;
+	// teardown is the caller's job (TeardownBootedSystem). Optional trailing
+	// "--sym <id>" mirrors -mergesym. Completion: MERGE FINISH in the report.
+	if (v == "MERGE") {
+		String err;
+		if (!BE_EnsureSystem(err).IsEmpty()) {
+			Cout() << "MERGE FAIL: System init: " << err << "\n";
+			return 1;
+		}
+		String dir;
+		int msym = -1;
+		int forced_off = 2147483647;   // sentinel: keep the measured behavior
+		for (int i = 0; i < rest.GetCount(); i++) {
+			if ((rest[i] == "--sym" || rest[i] == "-mergesym") && i + 1 < rest.GetCount()) {
+				msym = ScanInt(rest[i+1]);
+				i++;
+			}
+			else if ((rest[i] == "--offset" || rest[i] == "-mergeoff") && i + 1 < rest.GetCount()) {
+				forced_off = ScanInt(rest[i+1]);
+				i++;
+			}
+			else if (rest[i][0] != '-' && dir.IsEmpty())
+				dir = rest[i];
+		}
+		HistoricalDataImport hdi;
+		hdi.MergeServerHistory(ResolveHstDir(dir), msym, forced_off);
+		return 0;
+	}
 
 	// Legacy mode passthrough (same early-dispatch table as RunHeadlessModes).
 	// NOTE: this fork deletes Vector<>::operator=(const Vector&) -- fill each

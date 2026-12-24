@@ -151,7 +151,9 @@ String VenueRegistry::FormatEpoch(int64 epoch) {
 	if (epoch > 2147483647LL)
 		return "(overflow)";
 	Time tt = Time(1970, 1, 1) + (int)epoch;
-	return Format("%04d-%02d-%02dT%02d:%02dZ", tt.year, tt.month, tt.day, tt.hour, tt.minute);
+	// Fork Core bug: conversions adjacent to alpha literals garble ("<N/A 'dT'>"); T/Z kept outside Format.
+	return Format("%04d-%02d-%02d", tt.year, tt.month, tt.day) + "T"
+	     + Format("%02d:%02d", tt.hour, tt.minute) + "Z";
 }
 
 #ifdef PLATFORM_WIN32

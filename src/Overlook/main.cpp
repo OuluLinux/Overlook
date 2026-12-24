@@ -733,7 +733,7 @@ static void CodecbenchRun(const Vector<String>& tokens) {
 	
 	String summary = "\n# RECOMMENDATION: " + recommended_codec + "\n";
 	summary += "#   Average ratio: bitmapvarint=" + Format("%.3f", bitmap_avg_ratio) + "  huffmandelta=" + Format("%.3f", huffman_avg_ratio) + "\n";
-	summary += "#   Avg enc+dec time: bitmapvarint=" + Format("%.2fms", avg_time_bitmap) + "  huffmandelta=" + Format("%.2fms", avg_time_huffman) + "\n";
+	summary += "#   Avg enc+dec time: bitmapvarint=" + Format("%.2f", avg_time_bitmap) + "ms  huffmandelta=" + Format("%.2f", avg_time_huffman) + "ms\n";
 	
 	Cout() << summary;
 	if (audit.IsOpen()) {

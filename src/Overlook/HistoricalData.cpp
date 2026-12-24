@@ -2799,9 +2799,9 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 				String tops;
 				for (int k = 0; k < NSHIFT; k++)
 					if (probes[k].hits > 0)
-						tops += Format(" %+dh hit=%d agree=%d dmean=%dppm", k - 14,
-						               (int)probes[k].hits, (int)probes[k].agree,
-						               (int)(probes[k].delta_micro_sum / probes[k].hits));
+						tops += Format(" %+", k - 14) + "h hit=" + Format("%d", (int)probes[k].hits)
+                          + " agree=" + Format("%d", (int)probes[k].agree)
+                          + " dmean=" + Format("%d", (int)(probes[k].delta_micro_sum / probes[k].hits)) + "ppm";
 				ReportLn("  PROBE sym_id=" + IntStr(id) + " best_agree=" + IntStr((int)best_a)
 				         + " runnerup=" + IntStr((int)second_a) + " |" + tops);
 				// Clear-winner gates on agreement: >= 100 agreeing minutes, >= 2.5x
@@ -3617,7 +3617,9 @@ static int HstScoreLayout(const byte* buf, int size, int time_w, int stride, int
 
 static String HstFmtT(int64 epoch) {
 	Time tt = Time(1970, 1, 1) + (int)epoch;
-	return Format("%04d-%02d-%02dT%02d:%02dZ", tt.year, tt.month, tt.day, tt.hour, tt.minute);
+	// Fork Core bug: conversions adjacent to alpha literals garble; T/Z joined outside Format.
+	return Format("%04d-%02d-%02d", tt.year, tt.month, tt.day) + "T"
+	     + Format("%02d:%02d", tt.hour, tt.minute) + "Z";
 }
 
 bool ReadHeader(const String& path, String& sym, int& tf_min) {

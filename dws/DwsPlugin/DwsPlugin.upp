@@ -1,0 +1,8 @@
+uses
+	Overlook;
+
+description "DecompWallStreet-side plugin package (mgr task #36): registers itself via INITBLOCK from its .icpp into the Overlook plugin registry (PluginReg.h seam, mgr task #35 pattern). Host for our converted merged-EA modules and future event/rate-decision advisories. Pattern reference: examples/DemoPlugin.";
+
+file
+	DwsPlugin.h,
+	DwsPlugin.icpp;

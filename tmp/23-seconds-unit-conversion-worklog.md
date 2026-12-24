@@ -402,3 +402,13 @@ binary; passes 197-206 verified mid-blocker, capture 29.5 MB growing).
 -, Renderer-role translation confirmed working on derived slots: buf3 (vol-slot) carries tick_count 1-4 per bucket as designed (renderer buffer-role memo).
 - Gotcha re-confirmed the hard way: running -diag from the REPO ROOT makes the fold look at root tmp/subm1 - a stale partial copy there (prov short) -> named REFUSE. The live store lives under bin/tmp/subm1; all diag runs belong in bin (cwd pitfall memo).
 - Note: bin/tmp/s1ondemand.txt audit file truncates per process launch, so one TF per launch when collecting evidence.
+
+## Bench fixture rename hygiene - DONE (queued item 3 closed)
+
+- All synthetic/fixture store writes moved to a __bench venue namespace so they can never collide with production dirs:
+- SubM1Store.cpp -subm1bench: weltrade/EURUSD -> __bench/BENCHUSD (+ BENCHUSD_LEG legacy sibling).
+- SubM1Rec.cpp synth: SYNTHUSD -> __bench/SYNTHUSD; derive goldens: DERIVESRC S1/S5/S15/S30 -> __bench/*.
+- SubM1Rec.cpp REPLAY hardened: was writing REAL capture content into weltrade-first_sym-S1 -- the writer truncates on Open, so replaying EURUSD would have clobbered the LIVE daemon store. Now __bench/first_sym. Unflagged latent footgun found while sweeping every SubM1DirOf call site.
+- Verification (release build): SUBM1BENCH 32/32 PASS, S1REC synth 16/16 PASS, S1DERIVE 59/59 PASS; new run created only __bench-* dirs.
+- Cleanup: six stale fixture dirs deleted from bin/tmp/subm1 (weltrade-DERIVESRC-S1/S5/S15/S30, weltrade-EURUSD_LEG-S1, weltrade-SYNTHUSD-S1). Production stores untouched: 120 dirs remain incl. live weltrade-*-S1 family + new __bench fixtures.
+- Residual (maintenance window, daemon restart needed): the three stale Jan-2025 selftest daystamps inside real weltrade-EURUSD-S1/daystamp.bin -- documented earlier under Daystamp forensics; harmless for binary-search consumers but purge when the store is next rewritten offline.

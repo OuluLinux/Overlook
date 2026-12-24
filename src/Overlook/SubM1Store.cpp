@@ -111,7 +111,10 @@ void SubM1BenchRun(const Vector<String>& tokens) {
 	}
 
 	// ---- W1: compressed class-B store via SubM1DirOf --------------------------
-	String dir = SubM1DirOf("", "weltrade", "EURUSD", 1);
+	// Bench namespace: NEVER real broker/symbol names -- fixture stores under
+	// look-alike production dirs poisoned daystamps and prov once already
+	// (queued worklog item 3). "__bench" cannot collide with a live venue.
+	String dir = SubM1DirOf("", "__bench", "BENCHUSD", 1);
 	SB_CHECK(!dir.IsEmpty() && DirectoryExists(dir), "SubM1DirOf did not realize dir");
 	{
 		CacheRowWriter w(dir, CreateBitmapVarintCodec(), 100000, "SUBM1-BENCH");
@@ -160,7 +163,7 @@ void SubM1BenchRun(const Vector<String>& tokens) {
 	}
 
 	// ---- W2/R3: LEGACY-mode sibling store (nullptr codec gate) ----------------
-	String ldir = SubM1DirOf("", "weltrade", "EURUSD_LEG", 1);
+	String ldir = SubM1DirOf("", "__bench", "BENCHUSD_LEG", 1);
 	{
 		CacheRowWriter w(ldir);                 // no codec => legacy raw f64
 		SB_CHECK(w.ok, "legacy writer reports not-ok");

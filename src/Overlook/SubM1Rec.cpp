@@ -204,7 +204,8 @@ void S1RecorderRun(const Vector<String>& tokens) {
 		S1_CHECK(S1DayCrossings(utc_mid, utc_mid, 0).GetCount() == 1,
 		         "single-epoch window on midnight not stamped");
 
-		String dir = SubM1DirOf("", "weltrade", "SYNTHUSD", 1);
+		// Fixture namespace: never look like a production store dir (worklog item 3).
+		String dir = SubM1DirOf("", "__bench", "SYNTHUSD", 1);
 		S1PersistStore(dir, rows, S1DayCrossings(rows.IsEmpty() ? 0 : rows[0].t,
 		                                         rows.IsEmpty() ? 0 : rows[rows.GetCount() - 1].t, 0),
 		               audit, checks, fails);
@@ -288,7 +289,10 @@ void S1RecorderRun(const Vector<String>& tokens) {
 				// Whole-file day crossings once (offset 0 here: replay carries no
 				// terminal identity; the live daemon passes the venue offset).
 				days = S1DayCrossings(quotes[0].epoch, quotes[quotes.GetCount() - 1].epoch, 0);
-				String dir = SubM1DirOf("", "weltrade", first_sym, 1);
+				// Replay verifies REAL capture content but must NEVER write into
+				// production-named dirs (writer truncates on Open -- a replayed
+				// EURUSD would clobber the live daemon store). Fixture namespace.
+				String dir = SubM1DirOf("", "__bench", first_sym, 1);
 				S1PersistStore(dir, all_rows, days, audit, checks, fails);
 			}
 			else
@@ -768,7 +772,7 @@ void S1DeriveRun(const Vector<String>& tokens) {
 	}
 	audit << "# goldens done (checks=" << IntStr(checks) << " fails=" << IntStr(fails) << ")\n";
 	audit.Flush();
-	String src_dir = SubM1DirOf("", "weltrade", "DERIVESRC", 1);
+	String src_dir = SubM1DirOf("", "__bench", "DERIVESRC", 1);
 	{
 		CacheRowWriter w(src_dir, CreateBitmapVarintCodec(), 100000, "S1DERIVE-SRC");
 		ASSERT(w.ok);
@@ -914,7 +918,7 @@ void S1DeriveRun(const Vector<String>& tokens) {
 
 				// Persist + reload through the REAL stack, then verify col0 and
 				// prov census end-to-end, plus daystamp passthrough equality.
-				String ddir = SubM1DirOf("", "weltrade", "DERIVESRC", gran);
+				String ddir = SubM1DirOf("", "__bench", "DERIVESRC", gran);
 				SD_CHECK(S1DerivePersist(ddir, agg, audit),
 				        "derived persist failed (gran " + IntStr(gran) + ")");
 				String dfp = AppendFileName(ddir, Format("%d-%d-%d.bin", 0, 0, 0));

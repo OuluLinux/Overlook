@@ -423,3 +423,18 @@ Rotation investigation conclusion -- LITERAL CAPTURE ROTATION IS IMPOSSIBLE unde
 - REAL FIX tracked separately (mgr): tail-scan + append-persist daemon redesign -- persistent capture cursor, tail-only parse, PROV_EMPTY seam bridge between store-last and tail-first, append-mode compressed writer (blob stacking + .bin.idx extension) + Prov run-concatenation, overlap-dedup for self-healing crash recovery. Steady-state work becomes O(new bytes).
 
 Note: the RUNNING daemon (PID 27552) still carries the OLD skip behavior -- it only picks up warn-and-continue on its next restart (boot persistence launcher b2377b9 covers future boots; manual restart whenever convenient -- offset-resume makes it lossless).
+## EMPTY-second rendering policy - DECIDED + SHIPPED (#34-contract follow-up; queued item 2 closed)
+
+Policy = GAP (decided 2026-12-24, options were skip/draw/gap from the Stage-B findings above):
+
+- Rows STAY in the buffers (timeline integrity, hole-free principle; prov untouched in stores). The RENDER layer excludes them from autoscale and paints nothing -- an empty pixel column IS the gap marker. X-alignment survives because candle geometry indexes i, not pos (same trick as the existing bounds-skip; skip_zero/DRAW_SECTION was the in-tree precedent for value-driven row exclusion).
+- Render-layer emptiness proxy (prov does not travel to the renderer): tick-slot(buf3) <= 0 AND low==0 AND high==0. Real bars never satisfy all three at once (FX prices nonzero, real vol/tick counts positive) -> M1+ class-A cores are provably untouched. Helper GraphThinRow() in GraphCtrl.cpp.
+- Implementation points: GetDataRange gained thin_mask param (candlestick autoscale calls at Paint pass true for low/high); PaintCandlesticks skips thin rows; close-synthesis guard bridges ACROSS gaps to the next real bar's open so a candle adjacent to an EMPTY second never draws a body plunging to zero (MT4-style continuous line).
+- Diag instrumentation kept (TEMP(diag) family): paint line now carries thins_skipped/win_lo/win_hi.
+
+Verification (release build, one diag launch per TF):
+- S15: thins_skipped=43 of 233, win_lo=0 PROVES zero rows lived in the window; autoscale before [hi=1.1235 lo=-0.0535] -> after [hi=1.07005 lo=1.06912]. Contamination eliminated.
+- S1: thins_skipped=217 of 233 (evening dead air); paint stays in the 1.0697..1.0699 real-price band instead of collapsing to the zero floor.
+- M1 regression: thins_skipped=0, identical tight band hi=1.175393 lo=1.172907 -- class-A behavior byte-for-byte unaffected.
+
+Build-note gotcha re-encountered: uppbuilder can exit non-zero while the cmd &-chain still prints BUILD_EXIT=0 (ERRORLEVEL captured across & is unreliable) -- always confirm via the build log tail ("Build succeeded" / "There were errors"), not the echoed code. One compile error caught this way (GetBufferValue is not const -> helper takes Core& not const Core&).

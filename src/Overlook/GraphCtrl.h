@@ -12,6 +12,9 @@ class Chart;
 // g_diag_capture is set; the diag run writes them to its output file.
 extern Vector<Rect> g_diag_candle_rects;
 extern bool g_diag_capture;
+extern int  g_diag_thin_skipped;
+extern double g_diag_window_lo;
+extern double g_diag_window_hi;
 
 
 // Class for different visual settings of a graph
@@ -116,7 +119,7 @@ public:
 	virtual void RightDown(Point, dword);
 	virtual void MiddleDown(Point p, dword keyflags);
 	
-	void GetDataRange(Core& cont, int buffer);
+	void GetDataRange(Core& cont, int buffer, bool thin_mask = false);
 	int GetCount();
 	int GetPos();
 	bool IsTimeValueToolShown() const {return show_timevalue_tool;}

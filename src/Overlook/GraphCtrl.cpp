@@ -13,6 +13,9 @@ static Font gridfont = Arial(fonth);
 // TEMP(diag): headless rect export target (see -diag in main.cpp)
 Vector<Rect> g_diag_candle_rects;
 bool g_diag_capture = false;
+int  g_diag_thin_skipped = 0;   // GAP-policy thin rows skipped in paint loop
+double g_diag_window_lo = DBL_MAX;  // raw min low over painted window (unmasked)
+double g_diag_window_hi = -DBL_MAX; // raw max high over painted window (unmasked)
 
 
 // Temporary
@@ -39,7 +42,23 @@ GraphCtrl::GraphCtrl() {
 	IgnoreMouse(false);
 }
 
-void GraphCtrl::GetDataRange(Core& cont, int buffer) {
+// EMPTY-second render policy (#34-contract follow-up; decided 2026-12-24):
+// class-B sub-minute stores carry PROV_EMPTY thin seconds as faithful zero
+// rows (o=l=h=0, tick-count slot=0). Prov does not travel to the renderer,
+// so the render-layer emptiness proxy is: tick slot <= 0 AND low==0 AND
+// high==0. Real bars never satisfy all three simultaneously (FX prices are
+// never zero; real volume/tick counts are positive), so M1+ cores are
+// untouched by this mask. Policy = GAP: rows stay in the buffers (timeline
+// integrity preserved) but are excluded from autoscale and left unpainted.
+static bool GraphThinRow(Core& v, int pos) {
+	if (v.GetVisibleCount() <= 3)
+		return false;             // non class-B layout: never mask
+	if (v.GetBufferValue(3, pos) > 0)
+		return false;
+	return v.GetBufferValue(1, pos) == 0 && v.GetBufferValue(2, pos) == 0;
+}
+
+void GraphCtrl::GetDataRange(Core& cont, int buffer, bool thin_mask) {
 	
 	if (buffer >= cont.GetVisibleCount()) {
 		LOG("GraphCtrl::GetDataRange error no settings for buffer");
@@ -82,6 +101,7 @@ void GraphCtrl::GetDataRange(Core& cont, int buffer) {
         if (pos >= c || pos < data_begin) continue;
         double value = cont.GetBufferValue(buffer, pos);
         if (skip_zero && value == 0) continue;
+        if (thin_mask && GraphThinRow(cont, pos)) continue;
 		if (get_hi && value > hi)
 			hi = value;
 		if (get_lo && value  < lo)
@@ -167,8 +187,8 @@ void GraphCtrl::Paint(Draw& draw) {
 			continue;
 		
 		if (dynamic_cast<DataBridge*>(&cont)) {
-		    GetDataRange(cont, 1); // low
-		    GetDataRange(cont, 2); // high
+		    GetDataRange(cont, 1, true); // low  (thin-row mask: GAP policy)
+		    GetDataRange(cont, 2, true); // high (thin-row mask: GAP policy)
 		}
 		else {
 			int bufs = cont.GetVisibleCount();
@@ -424,12 +444,22 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
         pos = c - (count + shift - i);
         if (pos >= c || pos < 0) continue;
 
+        // GAP policy (#34 follow-up): thin seconds are left unpainted; x stays
+        // aligned because geometry indexes i, not pos (same trick as the
+        // bounds-skip above). An empty pixel column IS the gap marker.
+        { double dbg_l = values.GetBufferValue(1, pos); double dbg_h = values.GetBufferValue(2, pos); if (dbg_l < g_diag_window_lo) g_diag_window_lo = dbg_l; if (dbg_h > g_diag_window_hi) g_diag_window_hi = dbg_h; } if (GraphThinRow(values, pos)) {g_diag_thin_skipped++; continue;}
+
         double open  = values.GetBufferValue(0, pos);
         double low   = values.GetBufferValue(1, pos);
         double high  = values.GetBufferValue(2, pos);
+		// Close = next row's open, but NEVER a thin row's zero: bridge across
+		// the gap to the next real bar so a candle adjacent to an EMPTY second
+		// does not draw a body plunging to zero (MT4-style continuous line).
+		int cp = pos + 1;
+		while (cp < c && GraphThinRow(values, cp)) cp++;
 		double close =
-			pos+1 < c ?
-				values.GetBufferValue(0, pos+1) :
+			cp < c ?
+				values.GetBufferValue(0, cp) :
 				open;
         
         O = (1 - (open  - lo) / diff) * h;

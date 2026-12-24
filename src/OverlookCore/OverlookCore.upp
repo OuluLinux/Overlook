@@ -47,4 +47,10 @@ file
 	ScratchStore.h,
 	ScratchStore.cpp,
 	MergeReceipt.h,
-	MergeReceipt.cpp;
+	MergeReceipt.cpp,
+	OrderRouter.h,
+	OrderRouter.cpp,
+	ViewBoundary.h,
+	ViewBoundary.cpp,
+	BatchEngine.h,
+	BatchEngine.cpp;

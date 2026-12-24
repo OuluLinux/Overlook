@@ -37,6 +37,7 @@ static void CliPrintUsage() {
 	      << "\n"
 	      << "verbs:  dump SYM TF        print OHLCV rows (filters above apply)\n"
 	      << "        stats SYM TF       occupancy/shape census\n"
+	      << "        names              broker symbol table (id<TAB>name)\n"
 	      << "        cap [file] [SYM]   pretty-print raw askbid.bin quotes\n"
 	      << "        venues | hstinfo [dir] | codecbench | l1bench | v2rt |\n"
 	      << "        v2audit | l1wire | subm1bench | s1rec | s1derive |\n"
@@ -119,6 +120,7 @@ static int CliRunRepl() {
 	static const VerbReg kVerbs[] = {
 		{ "dump",         "dump SYM TF [--last N] [--cols=t,o,h,l,c,v]" },
 		{ "stats",        "stats SYM TF -- occupancy/shape census" },
+		{ "names",        "names -- broker symbol table id<TAB>name" },
 		{ "cap",          "cap [file] [SYMBOL] -- raw askbid.bin quotes" },
 		{ "venues",       "headless venue scan" },
 		{ "hstinfo",      "[dir] MT4 .hst inventory" },

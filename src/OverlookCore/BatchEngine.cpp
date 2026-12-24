@@ -1181,6 +1181,22 @@ int CensusRun(const Vector<String>& tokens) {
 	return 0;
 }
 
+// Full broker-symbol-table dump: "<id>\t<name>" per row, header commented.
+// Lets cache-dir sweeps (numeric ids only) be cross-referenced against name
+// inventories such as the Weltrade .hst listing.
+int NamesRun(const Vector<String>& tokens) {
+	String err;
+	if (!BE_EnsureSystem(err).IsEmpty()) {
+		Cout() << "NAMES FAIL: System init: " << err << "\n";
+		return 1;
+	}
+	::Overlook::System& sys = GetSystem();
+	Cout() << "# names count=" << sys.GetSymbolCount() << "\n";
+	for (int i = 0; i < sys.GetSymbolCount(); i++)
+		Cout() << i << "\t" << sys.GetSymbol(i) << "\n";
+	return 0;
+}
+
 int CapRun(const Vector<String>& tokens) {
 	// Raw askbid.bin reader: i32 epoch SECONDS | char[6] zero-padded symbol |
 	// f64 ask | f64 bid (same layout DataBridgeCommon/SubM1Rec replay parse).
@@ -1241,7 +1257,7 @@ void TeardownBootedSystem() {
 
 int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last_n, const String& cols) {
 	if (tokens.IsEmpty()) {
-		Cout() << "verbs: dump SYM TF | stats SYM TF | cap [file] [SYMBOL]"
+		Cout() << "verbs: dump SYM TF | stats SYM TF | names | cap [file] [SYMBOL]"
 		       << " | venues | hstinfo [dir] | codecbench | l1bench | v2rt | v2audit"
 		       << " | l1wire | subm1bench | s1rec | s1derive | winpolicy | scratchbench"
 		       << " | indcache | orderroute | viewbound | mergereceipt\n";
@@ -1259,6 +1275,8 @@ int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last
 		return DumpRun(rest, from_t, to_t, last_n, cols);
 	if (v == "STATS" || v == "CENSUS")
 		return CensusRun(rest);
+	if (v == "NAMES" || v == "SYMBOLS")
+		return NamesRun(rest);
 	if (v == "CAP")
 		return CapRun(rest);
 

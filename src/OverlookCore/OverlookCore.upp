@@ -52,5 +52,8 @@ file
 	OrderRouter.cpp,
 	ViewBoundary.h,
 	ViewBoundary.cpp,
+	Utils.h,
+	Utils.cpp,
 	BatchEngine.h,
-	BatchEngine.cpp;
+	BatchEngine.cpp,
+	CoreInit.icpp;

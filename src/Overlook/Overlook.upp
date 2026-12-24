@@ -42,8 +42,8 @@ file
 	GraphCtrl.cpp,
 	SimBroker.h,
 	SimBroker.cpp,
-	Utils.h,
-	Utils.cpp,
+	// Utils.h/.cpp (ValueChange) moved to OverlookCore 2026-12-24 -- the plain
+	// factory registrations live in OverlookCore/CoreInit.icpp now.
 	OverlookEntry.h,
 	PluginReg.h,
 	Optimizer.h,

@@ -7640,8 +7640,10 @@ void ExampleAdvisor::Init() {
 		.SetEnd			(THISBACK(TrainingEnd))
 		.SetInspect		(THISBACK(TrainingInspect))
 #ifdef flagGUI
-		.SetCtrl		<TrainingCtrl>();
+		.SetCtrl		<TrainingCtrl>()
 #endif
+		;   // semicolon OUTSIDE the guard: console configs leave flagGUI off
+		    // and the chain must still terminate cleanly
 }
 
 void ExampleAdvisor::Start() {

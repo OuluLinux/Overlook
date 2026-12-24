@@ -473,7 +473,22 @@ void LabelSignal::And(const LabelSignal& src) {
 		if (sig_a != sig_b)
 			enabled.Set(i, false);
 	}
-	
+
 }
 
+}
+
+// Loader-progress bridge -- GLOBAL-scope implementation (declaration sits
+// outside namespace Overlook in Common.h). Lives in the core pkg so console
+// binaries link without the GUI TU; hook registration lets the GUI binary
+// drive its loader window while every other shape stays a no-op.
+static LoaderProgressHook s_loader_hook = nullptr;
+
+void SetLoaderProgressHook(LoaderProgressHook hook) {
+	s_loader_hook = hook;
+}
+
+void LoaderProgress(int done, int total, const Upp::String& text) {
+	if (s_loader_hook)
+		s_loader_hook(done, total, text);
 }

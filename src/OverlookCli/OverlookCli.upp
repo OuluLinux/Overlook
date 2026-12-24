@@ -1,0 +1,11 @@
+uses
+	OverlookCore,
+	Core/Ext;
+
+description "Standalone console client -- CONSOLE_APP_MAIN entry, no CtrlLib recursion. Drives the SAME BatchEngine data paths as the GUI app (one-shot verbs + -i ReplSession REPL). Build target: src\OverlookCli.";
+
+file
+	Main.cpp;
+
+mainconfig
+	"" = "";

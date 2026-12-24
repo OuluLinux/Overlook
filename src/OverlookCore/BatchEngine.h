@@ -90,6 +90,12 @@ int CapRun(const Vector<String>& tokens);
 // error or refused operation.
 int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last_n, const String& cols);
 
+// True when a verb booted ::Overlook::System this process lifetime (dump/stats
+// self-boot). Console callers MUST run TeardownBootedSystem() before exiting
+// or the process hangs in at-exit thread joins (known shutdown-zone stall).
+bool SystemWasBooted();
+void TeardownBootedSystem();
+
 }
 
 #endif

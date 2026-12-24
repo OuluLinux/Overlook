@@ -1,4 +1,9 @@
-#include "Overlook.h"
+#include "Overlook.h"      // core house-rule shim (Core + libmt namespaces)
+#include "Common.h"        // OnlineAverage1
+#include "Core.h"          // Core base + SetBufferColor & co.
+#include "DataBridge.h"    // In<DataBridge>() inside ValueChange::IO
+#include "System.h"        // GetMetaTrader / Symbol table access
+#include "Utils.h"         // ValueChange itself (moved here 2026-12-24)
 
 namespace Overlook {
 

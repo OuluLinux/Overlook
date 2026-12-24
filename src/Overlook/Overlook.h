@@ -24,7 +24,7 @@ using namespace Upp;
 #include <OverlookCore/System.h>
 #include <OverlookCore/Calendar.h>
 #include <OverlookCore/Core.h>
-#include "Utils.h"
+#include <OverlookCore/Utils.h>   // ValueChange moved to core pkg 2026-12-24 (factory-table split)
 #include <OverlookCore/HistoricalData.h>
 #include <OverlookCore/DataBridge.h>
 #include <OverlookCore/CoreList.h>

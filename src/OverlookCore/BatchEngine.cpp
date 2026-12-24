@@ -1229,6 +1229,16 @@ static void BE_AddAll(Vector<String>& dst, const Vector<String>& src) {
 		dst.Add(src[i]);
 }
 
+bool SystemWasBooted() { return BE_sys_up; }
+
+void TeardownBootedSystem() {
+	if (!BE_sys_up)
+		return;
+	BE_sys_up = false;
+	GetSystem().Deinit();
+	Thread::ShutdownThreads();
+}
+
 int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last_n, const String& cols) {
 	if (tokens.IsEmpty()) {
 		Cout() << "verbs: dump SYM TF | stats SYM TF | cap [file] [SYMBOL]"

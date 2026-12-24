@@ -94,13 +94,14 @@ struct LoaderWindow : public TopWindow {
 };
 
 // Bridge between headless pipeline code (HistoricalData.cpp download/export
-// loops) and the loader window: registered by main() while the loader lives;
-// null otherwise, making every call a cheap no-op (headless harness modes
-// never register a window). Calls arrive from worker/import threads; Ctrl's
-// Execute marshals the update onto the UI thread.
+// loops) and the loader window: registered as the core pkg's progress hook
+// while the loader lives; unregistered otherwise, making every call a cheap
+// no-op (headless/CLI shapes never register -- they would not link Draw at
+// all). Calls arrive from worker/import threads; Ctrl's Execute marshals the
+// update onto the UI thread.
 static LoaderWindow *g_loader_window = nullptr;
 
-void LoaderProgress(int done, int total, const String& text) {
+static void GuiLoaderProgress(int done, int total, const String& text) {
 	LoaderWindow* w = g_loader_window;
 	if (!w)
 		return;
@@ -351,10 +352,12 @@ void StartOverlook() {
 		loader.cli_stages = (Config::import_data || ba.mergemode || Config::use_internet_m1_data);
 		loader.ba_ptr = &ba;
 		g_loader_window = &loader;
+		SetLoaderProgressHook(GuiLoaderProgress);   // core-pkg dispatcher -> this window
 		loader.Start();
 		loader.Run();
 		while (!loader.finished) Sleep(100);
 		g_loader_window = nullptr;
+		SetLoaderProgressHook(nullptr);
 		if (loader.fail) return;
 		// -import exits the process itself (teardown-stall workaround inside
 		// the worker); -merge and download-only finish inside the worker too

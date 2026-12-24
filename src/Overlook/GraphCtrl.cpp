@@ -19,10 +19,12 @@ double g_diag_window_hi = -DBL_MAX; // raw max high over painted window (unmaske
 
 
 // Temporary
-#define DATAUP Color(56, 212, 150)
-#define DATADOWN Color(28, 85, 150)
-#define DATAUP_DARK Color(0, 138, 78)
-#define DATADOWN_DARK Color(23, 58, 99)
+// G2 (2026-12-24): the old DATAUP/DATADOWN/DATAUP_DARK/DATADOWN_DARK macro
+// palette was REMOVED -- chart colors now come from Chart::GetTheme() so the
+// Properties dialog (scheme presets / per-slot colors) actually drives the
+// paint path. Default() reproduces the removed constants byte-for-byte.
+// Speculation.cpp and RemoteProto/Client.cpp still carry their own private
+// copies of the old macros (out of G2 scope; follow-up task noted in tmp/26).
 
 
 GraphCtrl::GraphCtrl() {
@@ -117,7 +119,7 @@ void GraphCtrl::GetDataRange(Core& cont, int buffer, bool thin_mask) {
 }
 
 void GraphCtrl::Paint(Draw& draw) {
-	if (src.IsEmpty()) {draw.DrawRect(GetSize(), White()); return;}
+	if (src.IsEmpty()) {draw.DrawRect(GetSize(), chart ? chart->theme.background : White()); return;}
 	
 	
 	System& sys = GetSystem();
@@ -220,8 +222,8 @@ void GraphCtrl::Paint(Draw& draw) {
 		lo -= pad;
 	}
 
-	DrawGrid(w, false);
-	
+	if (chart->theme.showGrid) DrawGrid(w, false);
+
 	String graph_label;
 	DataBridge* bd_src = NULL;
 	for(int i = 0; i < src.GetCount(); i++) {
@@ -421,10 +423,12 @@ void GraphCtrl::PaintHeatmap(Draw& W, Core& values) {
 
 
 void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
-	DrawGrid(W, true);
-    
+	const ChartTheme& th = chart->theme;
+	if (th.showGrid) DrawGrid(W, true);
+
 	int f, pos, x, y, h, c, w;
 	double diff;
+	Vector<Point> linePts;   // CHART_THEME_LINE close-price polyline
     Rect r(GetGraphCtrlRect());
 	System& sys = GetSystem();
     int sym = chart->GetSymbol();
@@ -483,11 +487,24 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
 			Point((int)(x+i*div+f),		(int)(y+C)) <<
 			Point((int)(x+i*div+f),		(int)(y+O));
         
-        {
+        // Chart-type radio group (Common tab): screen-space C<O == close above
+        // open == bullish (y grows downward), same predicate the old palette used.
+        if (th.chartType == CHART_THEME_BAR) {
+            Color bc = C < O ? th.barUp : th.barDown;
+            int xc = (int)(x+(i+0.5)*div);
+            int hw = Upp::max(div/2 - 1, 1);
+            W.DrawLine(xc, (int)(y+H), xc, (int)(y+L), 1, bc);          // high-low stem
+            W.DrawLine(xc-hw, (int)(y+O), xc, (int)(y+O), 1, bc);       // open tick (left)
+            W.DrawLine(xc, (int)(y+C), xc+hw, (int)(y+C), 1, bc);       // close tick (right)
+        }
+        else if (th.chartType == CHART_THEME_LINE) {
+            linePts.Add(Point((int)(x+(i+0.5)*div), (int)(y+C)));
+        }
+        else {
 	        Color c, c2;
-	        if (C < O) {c = DATAUP; c2 = DATAUP_DARK;}
-	        else {c = DATADOWN; c2 = DATADOWN_DARK;}
-	        
+	        if (C < O) {c = th.bullCandle; c2 = th.wickUp;}
+	        else {c = th.bearCandle; c2 = th.wickDown;}
+
 	        W.DrawLine(
 				(int)(x+(i+0.5)*div), (int)(y+H),
 				(int)(x+(i+0.5)*div), (int)(y+L),
@@ -495,7 +512,10 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
 	        W.DrawPolygon(P, c, 1, c2);
         }
     }
-	
+
+    if (th.chartType == CHART_THEME_LINE && linePts.GetCount() >= 2)
+        W.DrawPolyline(linePts, 1, th.lineGraph);
+
     DrawBorder(W);
 
     // Draw indicator about window range in total data range

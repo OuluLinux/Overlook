@@ -2,15 +2,142 @@
 
 namespace Overlook {
 
+// ---- ChartTheme persistence (G2 graph-theming core) ----
+// Simple key=value lines; colors serialized as "r,g,b". Deliberately dumb and
+// human-diffable -- the file lives in tmp\ next to the other runtime state.
+
+static String ColorToText(Color c) {
+	return Format("%d,%d,%d", c.GetR(), c.GetG(), c.GetB());
+}
+
+static Color TextToColor(const String& s, Color fallback) {
+	Vector<String> p = Split(s, ',');
+	if (p.GetCount() != 3) return fallback;
+	int r = Atoi(TrimBoth(p[0])), g = Atoi(TrimBoth(p[1])), b = Atoi(TrimBoth(p[2]));
+	if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) return fallback;
+	return Color(r, g, b);
+}
+
+String ChartTheme::ToString() const {
+	String s;
+	s << "scheme=" << scheme << "\n";
+	s << "type=" << chartType << "\n";
+	s << "bg=" << ColorToText(background) << "\n";
+	s << "fg=" << ColorToText(foreground) << "\n";
+	s << "grid=" << ColorToText(grid) << "\n";
+	s << "bup=" << ColorToText(barUp) << "\n";
+	s << "bdn=" << ColorToText(barDown) << "\n";
+	s << "bull=" << ColorToText(bullCandle) << "\n";
+	s << "bear=" << ColorToText(bearCandle) << "\n";
+	s << "line=" << ColorToText(lineGraph) << "\n";
+	s << "vol=" << ColorToText(volumes) << "\n";
+	s << "tick=" << ColorToText(tickLine) << "\n";
+	s << "stop=" << ColorToText(stopLevels) << "\n";
+	s << "wup=" << ColorToText(wickUp) << "\n";
+	s << "wdn=" << ColorToText(wickDown) << "\n";
+	s << "showGrid=" << (showGrid ? 1 : 0) << "\n";
+	s << "showOhlc=" << (showOhlc ? 1 : 0) << "\n";
+	s << "showAskLine=" << (showAskLine ? 1 : 0) << "\n";
+	s << "showPeriodSeparators=" << (showPeriodSeparators ? 1 : 0) << "\n";
+	s << "showVolumes=" << (showVolumes ? 1 : 0) << "\n";
+	s << "showObjectDescriptions=" << (showObjectDescriptions ? 1 : 0) << "\n";
+	s << "offlineChart=" << (offlineChart ? 1 : 0) << "\n";
+	s << "chartOnForeground=" << (chartOnForeground ? 1 : 0) << "\n";
+	s << "chartShift=" << (chartShift ? 1 : 0) << "\n";
+	s << "chartAutoscroll=" << (chartAutoscroll ? 1 : 0) << "\n";
+	s << "scaleFixOneToOne=" << (scaleFixOneToOne ? 1 : 0) << "\n";
+	return s;
+}
+
+ChartTheme ChartTheme::Parse(const String& text) {
+	ChartTheme t = Default();   // unknown/corrupt keys keep safe defaults
+	t.scheme = "Default";       // re-set below if a scheme= line parses
+	Vector<String> lines = Split(text, '\n');   // fork has no GetLineCount/GetLine
+	for(int i = 0; i < lines.GetCount(); i++) {
+		const String& line = lines[i];
+		int eq = line.Find('=');
+		if (eq <= 0) continue;
+		String k = line.Left(eq), v = line.Mid(eq + 1);   // member forms -- no free Left/Mid in this fork
+		bool iscol = k == "bg" || k == "fg" || k == "grid" || k == "bup" || k == "bdn" ||
+		             k == "bull" || k == "bear" || k == "line" || k == "vol" ||
+		             k == "tick" || k == "stop" || k == "wup" || k == "wdn";
+		if (iscol) {
+			Color cur = k == "bg" ? t.background : k == "fg" ? t.foreground :
+			            k == "grid" ? t.grid : k == "bup" ? t.barUp : k == "bdn" ? t.barDown :
+			            k == "bull" ? t.bullCandle : k == "bear" ? t.bearCandle :
+			            k == "line" ? t.lineGraph : k == "vol" ? t.volumes :
+			            k == "tick" ? t.tickLine : k == "stop" ? t.stopLevels :
+			            k == "wup" ? t.wickUp : t.wickDown;
+			Color nv = TextToColor(v, cur);
+			if (k == "bg") t.background = nv; else if (k == "fg") t.foreground = nv;
+			else if (k == "grid") t.grid = nv; else if (k == "bup") t.barUp = nv;
+			else if (k == "bdn") t.barDown = nv; else if (k == "bull") t.bullCandle = nv;
+			else if (k == "bear") t.bearCandle = nv; else if (k == "line") t.lineGraph = nv;
+			else if (k == "vol") t.volumes = nv; else if (k == "tick") t.tickLine = nv;
+			else if (k == "stop") t.stopLevels = nv; else if (k == "wup") t.wickUp = nv;
+			else t.wickDown = nv;
+			continue;
+		}
+		int iv = Atoi(v);   // Atoi skips surrounding whitespace; fork's String has no TrimDefault
+		bool isboolkey = k == "showGrid" || k == "showOhlc" || k == "showAskLine" ||
+		                 k == "showPeriodSeparators" || k == "showVolumes" ||
+		                 k == "showObjectDescriptions" || k == "offlineChart" ||
+		                 k == "chartOnForeground" || k == "chartShift" ||
+		                 k == "chartAutoscroll" || k == "scaleFixOneToOne";
+		if (!isboolkey) {
+			if (k == "scheme") { if (v.GetCount()) t.scheme = v; }
+			else if (k == "type") { if (iv >= CHART_THEME_BAR && iv <= CHART_THEME_LINE) t.chartType = iv; }
+			continue;
+		}
+		bool bv = iv != 0;
+		if (k == "showGrid") t.showGrid = bv; else if (k == "showOhlc") t.showOhlc = bv;
+		else if (k == "showAskLine") t.showAskLine = bv; else if (k == "showPeriodSeparators") t.showPeriodSeparators = bv;
+		else if (k == "showVolumes") t.showVolumes = bv; else if (k == "showObjectDescriptions") t.showObjectDescriptions = bv;
+		else if (k == "offlineChart") t.offlineChart = bv; else if (k == "chartOnForeground") t.chartOnForeground = bv;
+		else if (k == "chartShift") t.chartShift = bv; else if (k == "chartAutoscroll") t.chartAutoscroll = bv;
+		else t.scaleFixOneToOne = bv;
+	}
+	return t;
+}
+
+void StoreChartTheme(const ChartTheme& t, const String& path) {
+	FileOut f(path);
+	if (!f) return;
+	f << t.ToString();
+}
+
+ChartTheme LoadChartTheme(const String& path) {
+	String s = LoadFile(path);
+	if (!s.GetCount()) return ChartTheme::Default();
+	return ChartTheme::Parse(s);
+}
+
+void Chart::SetTheme(const ChartTheme& t) {
+	theme = t;
+	StoreChartTheme(t, GetOverlookFile("chart-theme.ini"));
+	PostRefresh();
+}
+
 Chart::Chart() {
 	right_offset = false;
 	keep_at_end = true;
 	tf = -1;
-	
+
+	// One-time-per-process load of the persisted theme store; every chart starts
+	// from the same saved baseline (dialog edits persist through SetTheme).
+	// Charts are only constructed on the GUI thread, so no locking needed here.
+	static ChartTheme stored;
+	static bool loaded = false;
+	if (!loaded) {
+		stored = LoadChartTheme(GetOverlookFile("chart-theme.ini"));
+		loaded = true;
+	}
+	theme = stored;
+
 	Add(split.VSizePos().HSizePos());
-	
+
 	split.Vert();
-	
+
 	div = 8;
 	shift = 0;
 }

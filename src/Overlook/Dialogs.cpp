@@ -522,4 +522,208 @@ void HistoryCenter::Data() {
 	sb.SetPage(screen_count);
 }
 
+// ============================================================================
+// ChartPropertiesWindow -- G2 graph-theming core (see Dialogs.h for the model
+// provenance and the deliberate UI deviations). All controls are members; the
+// slot table maps rows onto ChartTheme member pointers so persistence and the
+// paint path stay in sync automatically.
+// ============================================================================
+
+const ChartPropertiesWindow::SlotRow* ChartPropertiesWindow::SlotRow::Table(int* n) {
+	static const SlotRow rows[13] = {
+		{ "Background:",  &ChartTheme::background },
+		{ "Foreground:",  &ChartTheme::foreground },
+		{ "Grid:",        &ChartTheme::grid },
+		{ "Bar Up:",      &ChartTheme::barUp },
+		{ "Bar Down:",    &ChartTheme::barDown },
+		{ "Bull candle:", &ChartTheme::bullCandle },
+		{ "Bear candle:", &ChartTheme::bearCandle },
+		{ "Line graph:",  &ChartTheme::lineGraph },
+		{ "Volumes:",     &ChartTheme::volumes },
+		// Model label anomaly kept verbatim ("sk line" -- leading chars lost in
+		// capture; candidate "Tick line"). Maps to the tickLine slot.
+		{ "sk line:",     &ChartTheme::tickLine },
+		{ "Stop levels:", &ChartTheme::stopLevels },
+		// Two extras beyond the model's eleven droplists: wick/border colors,
+		// kept so the current two-tone candle rendering survives theming.
+		{ "Wick up:",     &ChartTheme::wickUp },
+		{ "Wick down:",   &ChartTheme::wickDown },
+	};
+	*n = 13;
+	return rows;
+}
+
+static Color ParseColorField(const String& s, Color fallback) {
+	Vector<String> p = Split(s, ',');
+	if (p.GetCount() != 3) return fallback;
+	int r = Atoi(TrimBoth(p[0])), g = Atoi(TrimBoth(p[1])), b = Atoi(TrimBoth(p[2]));
+	if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) return fallback;
+	return Color(r, g, b);
+}
+
+ChartPropertiesWindow::ChartPropertiesWindow(const ChartTheme& src, const String& ctx_label) {
+	working = src;
+	BuildUI(ctx_label);
+	SyncToControls(working);
+}
+
+void ChartPropertiesWindow::BuildUI(const String& ctx_label) {
+	SetRect(0, 0, 580, 560);
+	Title(ctx_label.GetCount() ? "Properties of " + ctx_label : String("Chart Properties"));
+
+	tabs.Add(pageColors, "Colors");
+	tabs.Add(pageCommon, "Common");
+	tabs.LeftPos(6, 566).TopPos(6).BottomPos(48);
+	Add(tabs);
+
+	// ---- Colors page ----
+	schemeLabel.SetLabel("Color scheme:");
+	pageColors.Add(schemeLabel.LeftPos(10, 120).TopPos(20, 20));
+	Vector<String> names = ChartTheme::PresetNames();
+	for(int i = 0; i < names.GetCount(); i++)
+		schemeDrop.Add(Value(names[i]));
+	pageColors.Add(schemeDrop.LeftPos(140, 210).TopPos(16));
+	applyBtn.SetLabel("Apply");
+	applyBtn.WhenPush = THISBACK(DoSchemeApply);
+	pageColors.Add(applyBtn.LeftPos(360, 80).TopPos(15, 26));
+
+	int n = 0;
+	const SlotRow* rows = SlotRow::Table(&n);
+	for(int i = 0; i < n; i++) {
+		slotLabels[i].SetLabel(rows[i].label);
+		pageColors.Add(slotLabels[i].LeftPos(10, 120).TopPos(54 + i * 28, 20));
+		pageColors.Add(colorFields[i].LeftPos(140, 110).TopPos(52 + i * 28));
+	}
+
+	// ---- Common page ----
+	typeLabel.SetLabel("Chart type:");
+	pageCommon.Add(typeLabel.LeftPos(10, 140).TopPos(12, 20));
+	optTypeBar.SetLabel("Bar chart");
+	optTypeCandle.SetLabel("Candlesticks");
+	optTypeLine.SetLabel("Line chart");
+	// Exclusive group: fork has no radio-with-action control here, so each box
+	// clears its siblings on push (model shows a radio group; exclusivity was
+	// itself domain inference there -- UNPROVEN state at capture time).
+	optTypeBar.WhenPush  = [this]{ optTypeBar.Set(1);  optTypeCandle.Set(0); optTypeLine.Set(0); };
+	optTypeCandle.WhenPush = [this]{ optTypeBar.Set(0); optTypeCandle.Set(1); optTypeLine.Set(0); };
+	optTypeLine.WhenPush = [this]{ optTypeBar.Set(0); optTypeCandle.Set(0); optTypeLine.Set(1); };
+	pageCommon.Add(optTypeBar.LeftPos(10, 200).TopPos(36));
+	pageCommon.Add(optTypeCandle.LeftPos(10, 200).TopPos(62));
+	pageCommon.Add(optTypeLine.LeftPos(10, 200).TopPos(88));
+
+	displayLabel.SetLabel("Display flags ([reserved] = persisted with the theme,\npaint wiring lands per-flag later):");
+	pageCommon.Add(displayLabel.LeftPos(10, 420).TopPos(124, 34));
+	struct FlagRow { OptionBox* box; const char* label; };
+	FlagRow flagRows[11] = {
+		{ &optGrid,          "Show grid" },              // CONSUMED by the paint path
+		{ &optOhlc,          "Show OHLC [reserved]" },
+		{ &optAskLine,       "Show Ask line [reserved]" },
+		{ &optPeriodSep,     "Show period separators [reserved]" },
+		{ &optVolumes,       "Show volumes [reserved]" },
+		{ &optObjDesc,       "Show object descriptions [reserved]" },
+		{ &optOffline,       "Offline chart [reserved]" },
+		{ &optForegroundChart, "Chart on foreground [reserved]" },
+		{ &optShift,         "Chart shift [reserved]" },
+		{ &optAutoscroll,    "Chart autoscroll [reserved]" },
+		{ &optScaleFix,      "Scale fix One to One [reserved]" },
+	};
+	for(int i = 0; i < 11; i++) {
+		flagRows[i].box->SetLabel(flagRows[i].label);
+		pageCommon.Add(flagRows[i].box->LeftPos(10, 420).TopPos(164 + i * 26));
+	}
+	// Skipped model rows (documented): scaleFixSecond (label unreadable in
+	// capture) and fixedMaximum (type anomalous) -- add once verified live.
+
+	// ---- Button strip ----
+	resetBtn.SetLabel("Reset");
+	resetBtn.WhenPush = THISBACK(DoReset);
+	Add(resetBtn.LeftPos(6, 90).TopPos(522, 28));
+	okBtn.SetLabel("OK");
+	okBtn.WhenPush = THISBACK(DoOK);
+	Add(okBtn.LeftPos(368, 90).TopPos(522, 28));
+	cancelBtn.SetLabel("Cancel");
+	cancelBtn.WhenPush = THISBACK(DoClose);
+	Add(cancelBtn.LeftPos(468, 90).TopPos(522, 28));
+}
+
+void ChartPropertiesWindow::SyncToControls(const ChartTheme& t) {
+	Vector<String> names = ChartTheme::PresetNames();
+	int idx = -1;
+	for(int i = 0; i < names.GetCount(); i++)
+		if (names[i] == t.scheme) { idx = i; break; }
+	if (idx >= 0) schemeDrop.SetIndex(idx);
+	int n = 0;
+	const SlotRow* rows = SlotRow::Table(&n);
+	for(int i = 0; i < n; i++) {
+		Color c = t.*(rows[i].field);
+		colorFields[i].SetText(Format("%d,%d,%d", c.GetR(), c.GetG(), c.GetB()));
+	}
+	optTypeBar.Set(t.chartType == CHART_THEME_BAR ? 1 : 0);
+	optTypeCandle.Set(t.chartType == CHART_THEME_CANDLESTICKS ? 1 : 0);
+	optTypeLine.Set(t.chartType == CHART_THEME_LINE ? 1 : 0);
+	optGrid.Set(t.showGrid ? 1 : 0);
+	optOhlc.Set(t.showOhlc ? 1 : 0);
+	optAskLine.Set(t.showAskLine ? 1 : 0);
+	optPeriodSep.Set(t.showPeriodSeparators ? 1 : 0);
+	optVolumes.Set(t.showVolumes ? 1 : 0);
+	optObjDesc.Set(t.showObjectDescriptions ? 1 : 0);
+	optOffline.Set(t.offlineChart ? 1 : 0);
+	optForegroundChart.Set(t.chartOnForeground ? 1 : 0);
+	optShift.Set(t.chartShift ? 1 : 0);
+	optAutoscroll.Set(t.chartAutoscroll ? 1 : 0);
+	optScaleFix.Set(t.scaleFixOneToOne ? 1 : 0);
+}
+
+void ChartPropertiesWindow::ReadControls(ChartTheme& t) const {
+	int n = 0;
+	const SlotRow* rows = SlotRow::Table(&n);
+	for(int i = 0; i < n; i++) {
+		// Unparseable field -> keep the current value for that slot (silent,
+		// the swatch/RGB text stays valid on reopen because nothing was stored).
+		// EditString is WString-based in this fork (EditValue<WString, ...>);
+		// ToString() gives the UTF-8 String that ParseColorField expects.
+		t.*(rows[i].field) = ParseColorField(colorFields[i].GetText().ToString(), t.*(rows[i].field));
+	}
+	t.chartType = optTypeBar.Get() ? CHART_THEME_BAR :
+	              optTypeCandle.Get() ? CHART_THEME_CANDLESTICKS : CHART_THEME_LINE;
+	t.showGrid = optGrid.Get() != 0;
+	t.showOhlc = optOhlc.Get() != 0;
+	t.showAskLine = optAskLine.Get() != 0;
+	t.showPeriodSeparators = optPeriodSep.Get() != 0;
+	t.showVolumes = optVolumes.Get() != 0;
+	t.showObjectDescriptions = optObjDesc.Get() != 0;
+	t.offlineChart = optOffline.Get() != 0;
+	t.chartOnForeground = optForegroundChart.Get() != 0;
+	t.chartShift = optShift.Get() != 0;
+	t.chartAutoscroll = optAutoscroll.Get() != 0;
+	t.scaleFixOneToOne = optScaleFix.Get() != 0;
+}
+
+void ChartPropertiesWindow::DoSchemeApply() {
+	int i = schemeDrop.GetIndex();
+	Vector<String> names = ChartTheme::PresetNames();
+	if (i < 0 || i >= names.GetCount()) return;
+	working = ChartTheme::PresetByName(names[i]);
+	SyncToControls(working);
+}
+
+void ChartPropertiesWindow::DoOK() {
+	ReadControls(working);
+	applied = true;
+	Close();
+}
+
+void ChartPropertiesWindow::DoReset() {
+	working = ChartTheme::Default();
+	SyncToControls(working);
+}
+
+bool ChartPropertiesWindow::Key(dword key, int count) {
+	if (key == K_ESCAPE) {
+		DoClose();
+		return true;
+	}
+	return false;
+}
+
 }

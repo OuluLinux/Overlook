@@ -36,6 +36,7 @@ file
 	MarketWatch.cpp,
 	Navigator.h,
 	Navigator.cpp,
+	ChartTheme.h,
 	Chart.h,
 	Chart.cpp,
 	GraphCtrl.h,

@@ -110,22 +110,89 @@ public:
 
 // Detailed ctrl for price data
 class HistoryCenter : public WithHistoryCenter<TopWindow> {
-	
+
 	// Vars
 	ScrollBar sb;
-	
+
 public:
-	
+
 	// Ctors
 	typedef HistoryCenter CLASSNAME;
 	HistoryCenter();
-	
+
 	// Main funcs
 	virtual bool Key(dword key, int count);
 	void Init(int id, int tf_id);
 	void Data();
 	void DoClose() {Close();}
-	
+
+};
+
+
+// Chart properties dialog ("Properties of <SYMBOL>,<TF>") -- G2 graph-theming
+// core. Model surface: dialog-chart-properties (v0.7): Colors tab = scheme
+// preset selector + eleven color slots (+ two wick extras kept so current
+// two-tone rendering survives theming); Common tab = chart-type switch group
+// (Bar / Candlesticks / Line) + display flags. Built programmatically (no .lay
+// layout; the fork ships no ComboBox and ButtonOption carries no action event:
+// scheme is a DropList + explicit Apply button, chart-type uses exclusive
+// OptionBoxes -- visual deviations from the model's combo/radio look noted
+// deliberately). Capture-time STATES were unreadable (VERIFICATIONS.md), so
+// nothing copies capture selections; defaults come from ChartTheme::Default().
+// NOTE: every added ctrl is a MEMBER (Add() stores pointers -- locals would
+// dangle after the ctor).
+class ChartPropsPage : public Ctrl {
+public:
+	typedef ChartPropsPage CLASSNAME;
+};
+
+class ChartPropertiesWindow : public TopWindow {
+
+	struct SlotRow {
+		const char* label;
+		Color ChartTheme::* field;
+		static const SlotRow* Table(int* n);
+	};
+
+	// Vars
+	ChartTheme working;
+	bool applied = false;
+	TabCtrl tabs;
+	ChartPropsPage pageColors, pageCommon;
+	// Upp:: qualified: OverlookCore/Common.h defines its own Overlook::Label
+	// (core data structure) which would otherwise shadow the GUI widget here.
+	Upp::Label schemeLabel;
+	DropList schemeDrop;
+	Button applyBtn;
+	Upp::Label slotLabels[13];
+	EditString colorFields[13];   // fork has no FieldString; EditString suffices
+	Upp::Label typeLabel, displayLabel;
+	OptionBox optTypeBar, optTypeCandle, optTypeLine;
+	OptionBox optGrid, optOhlc, optAskLine, optPeriodSep, optVolumes,
+	          optObjDesc, optOffline, optForegroundChart, optShift,
+	          optAutoscroll, optScaleFix;
+	Button resetBtn, okBtn, cancelBtn;
+
+	void BuildUI(const String& ctx_label);
+	void SyncToControls(const ChartTheme& t);
+	void ReadControls(ChartTheme& t) const;
+	void DoSchemeApply();
+	void DoOK();
+	void DoReset();
+
+public:
+
+	// Ctors
+	typedef ChartPropertiesWindow CLASSNAME;
+	ChartPropertiesWindow(const ChartTheme& src, const String& ctx_label);
+
+	// Results (read after Run())
+	bool Applied() const {return applied;}
+	const ChartTheme& GetResult() const {return working;}
+
+	virtual bool Key(dword key, int count);
+	void DoClose() {Close();}
+
 };
 
 }

@@ -1,6 +1,8 @@
 #ifndef _Overlook_Chart_h_
 #define _Overlook_Chart_h_
 
+#include "ChartTheme.h"
+
 namespace Overlook {
 
 class ChartManager;
@@ -27,6 +29,10 @@ protected:
 	int shift = 0;
 	int symbol = 0, tf = 0;
 	bool right_offset = 0, keep_at_end = 0;
+	// Per-chart visual theme (G2 graph-theming core). Initialized from the
+	// persisted store once per process in the ctor; the Properties dialog edits
+	// a copy and SetTheme() applies + stores.
+	ChartTheme theme;
 	bool is_refreshing = false;
 	Ptr<CoreItem> core;
 	DataBridge* bardata = NULL;
@@ -80,8 +86,12 @@ public:
 	void DiagSetSymbolTf(int s, int t) {symbol = s; tf = t;}
 	
 	Core& GetCore() {return *bardata;}
-	Color GetBackground() const {return White();}
-	Color GetGridColor() const {return GrayColor();}
+	Color GetBackground() const {return theme.background;}
+	Color GetGridColor() const {return theme.grid;}
+	const ChartTheme& GetTheme() const {return theme;}
+	// Apply a edited theme, persist it, and repaint. Called by the Properties
+	// dialog OK path (via Overlook::ChartProperties).
+	void SetTheme(const ChartTheme& t);
 	int GetSymbol() const {return symbol;}
 	int GetTf() const {return tf;}
 	int GetWidthDivider() const {return div;}

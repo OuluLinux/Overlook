@@ -577,7 +577,19 @@ void Overlook::MenuModifyOrder() {
 }
 
 void Overlook::ChartProperties() {
-	
+	// G2 graph-theming core: opens the modelled "Properties of <SYMBOL>,<TF>"
+	// dialog against the currently visible chart window; OK applies + persists
+	// (tmp\chart-theme.ini) through Chart::SetTheme (which repaints).
+	Chart* c = cman.GetVisibleChart();
+	if (!c) {
+		LOG("ChartProperties: no visible chart window");
+		return;
+	}
+	String ctx = c->GetTitle();
+	ChartPropertiesWindow dlg(c->GetTheme(), ctx);
+	dlg.Run();
+	if (dlg.Applied())
+		c->SetTheme(dlg.GetResult());
 }
 
 void Overlook::NewOrder() {

@@ -88,10 +88,14 @@ Vector<long long> S1DayCrossings(long long prev_epoch, long long cur_epoch, int 
 //                         see idempotence note above). rec_cursor per store dir
 //                         gates NEW-record accounting only; truncated captures
 //                         reset to 0. Day stamps use the LIVE bridge's UTC
-//                         offset with cross-pass dedup. 30d span ceiling: past
-//                         it a pass logs-and-skips the symbol (rotation policy
-//                         is future work). Connection loss degrades to logged
-//                         passes with re-Init attempts, never process death.
+//                         offset with cross-pass dedup. 30d span ceiling: as
+//                         of 2026-12-24 a WARN-and-CONTINUE policy (was
+//                         log-and-skip) -- capture-side rotation proved
+//                         impossible under the local-size resume protocol;
+//                         bounded-work fix = tail-scan + append-persist
+//                         redesign, tracked as mgr follow-up. Connection loss
+//                         degrades to logged passes with re-Init attempts,
+//                         never process death.
 // Audit bin\tmp\s1rec.txt. Default seconds = 8640 (one demo hour).
 void S1RecorderRun(const Vector<String>& tokens);
 

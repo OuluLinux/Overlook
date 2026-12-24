@@ -440,12 +440,19 @@ void S1RecorderRun(const Vector<String>& tokens) {
 
 				long long span = quotes.IsEmpty() ? 0
 				              : quotes[quotes.GetCount() - 1].epoch - quotes[0].epoch;
+				// Span ceiling POLICY CHANGE 2026-12-24 (was: log-and-SKIP).
+				// Rotation proved impossible capture-side (DownloadRemoteFile
+				// resume keys off LOCAL size; trimming desyncs the append
+				// protocol -- see rotation forensics in the worklog), so a
+				// silent stop at day 30 would end the corpus exactly when it
+				// gets precious. Warn-and-CONTINUE instead: fold cost grows
+				// linearly with capture age but correctness is untouched; the
+				// bounded-work fix is the tail-scan+append daemon redesign
+				// (mgr follow-up), optionally assisted by an MQL-side rollover.
 				if (span > 30LL * 86400) {
-					audit << "daemon SKIP " << groups[g].sym << ": span "
+					audit << "daemon WARN " << groups[g].sym << ": span "
 					      << IntStr((int)(span / 86400)) << "d exceeds 30d ceiling"
-					      << " -- rotate/trim the capture\n";
-					syms_skipped++;
-					continue;
+					      << " -- CONTINUING (rotate-pending; per-pass cost growing)\n";
 				}
 
 				// SINGLE whole-symbol fold -- NOT hourly batching. FoldTick-

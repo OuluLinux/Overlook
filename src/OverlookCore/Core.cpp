@@ -1,4 +1,6 @@
-#include "Overlook.h"
+﻿#include "Overlook.h"
+#include "Core.h"
+#include "DataBridge.h"
 
 namespace Overlook {
 	

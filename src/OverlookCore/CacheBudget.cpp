@@ -1,4 +1,6 @@
 #include "Overlook.h"
+#include "Core.h"
+#include "System.h"
 #include <time.h>
 #include "L1WindowCache.h"   // storage-v2 P4: Enforce() forwards the L1 tier sweep
 #include "CacheV2.h"         // storage-v2 P3 #23: compressed-store sidecar index + decode

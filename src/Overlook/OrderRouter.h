@@ -1,7 +1,7 @@
 #ifndef _Overlook_OrderRouter_h_
 #define _Overlook_OrderRouter_h_
 
-#include "Common.h"
+#include <OverlookCore/Common.h>
 
 namespace Overlook {
 

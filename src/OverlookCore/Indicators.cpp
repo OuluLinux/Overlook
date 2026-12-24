@@ -1,4 +1,9 @@
 #include "Overlook.h"
+#include "Common.h"
+#include "System.h"
+#include "Core.h"
+#include "Calendar.h"
+#include "Indicators.h"
 
 namespace Overlook {
 
@@ -7634,7 +7639,9 @@ void ExampleAdvisor::Init() {
 		.SetIterator	(THISBACK(TrainingIterator))
 		.SetEnd			(THISBACK(TrainingEnd))
 		.SetInspect		(THISBACK(TrainingInspect))
+#ifdef flagGUI
 		.SetCtrl		<TrainingCtrl>();
+#endif
 }
 
 void ExampleAdvisor::Start() {
@@ -7735,16 +7742,18 @@ void ExampleAdvisor::RefreshAll() {
 	}
 }
 
+#ifdef flagGUI
 void ExampleAdvisor::TrainingCtrl::Paint(Draw& w) {
 	Size sz = GetSize();
 	ImageDraw id(sz);
 	id.DrawRect(sz, White());
-	
+
 	ExampleAdvisor* ea = dynamic_cast<ExampleAdvisor*>(&*job->core);
 	ASSERT(ea);
 	DrawVectorPolyline(id, sz, ea->training_pts, polyline);
-	
+
 	w.DrawImage(0, 0, id);
 }
+#endif // flagGUI
 
 }

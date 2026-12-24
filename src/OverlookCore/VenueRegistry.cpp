@@ -1,4 +1,5 @@
 #include "Overlook.h"
+#include "HistoricalData.h"
 #include "VenueRegistry.h"
 
 #ifdef PLATFORM_WIN32

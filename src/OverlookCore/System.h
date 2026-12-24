@@ -1,6 +1,7 @@
 #ifndef _Overlook_System_h_
 #define _Overlook_System_h_
 
+#include "Common.h"
 
 namespace Overlook {
 using namespace Upp;
@@ -81,9 +82,11 @@ struct FactoryRegister : public ValueRegister, Moveable<FactoryRegister> {
 
 struct Job;
 
+#ifdef flagGUI
 struct JobCtrl : public ParentCtrl {
 	Job* job = NULL;
 };
+#endif // flagGUI
 
 struct Job {
 	typedef Job CLASSNAME;
@@ -97,7 +100,9 @@ struct Job {
 	Job& SetIterator(Gate0 fn)			{iter    = fn; return *this;}
 	Job& SetEnd(Gate0 fn)				{end     = fn; return *this;}
 	Job& SetInspect(Gate0 fn)			{inspect = fn; return *this;}
+#ifdef flagGUI
 	template <class T> Job& SetCtrl()	{GuiLock __; ctrl = new T(); ctrl->job = this; return *this;}
+#endif // flagGUI
 	void SetProgress(int actual, int total) {this->actual = actual; this->total = total;}
 	String GetStateString() const;
 	
@@ -113,7 +118,9 @@ struct Job {
 	// Temp
 	Gate0 begin, iter, end, inspect;
 	Ptr<Core> core;
+#ifdef flagGUI
 	One<JobCtrl> ctrl;
+#endif // flagGUI
 	TimeStop ts;
 	bool allow_processing = false;
 
@@ -214,10 +221,18 @@ public:
 
 	typedef Core* (*CoreFactoryPtr)();
 	typedef Common* (*CommonFactoryPtr)();
+#ifdef flagGUI
 	typedef Ctrl* (*CtrlFactoryPtr)();
+#endif
 	typedef ScriptCore* (*ScriptCoreFactoryPtr)();
 	typedef Tuple<String, CoreFactoryPtr, CoreFactoryPtr> CoreSystem;
+#ifdef flagGUI
 	typedef Tuple<String, CommonFactoryPtr, CtrlFactoryPtr> CommonSystem;
+#else
+	// Console builds: no Ctrl layer -- the common-factory tuple drops its
+	// Ctrl slot entirely (only GUI code ever read .c(), see Overlook.cpp).
+	typedef Tuple<String, CommonFactoryPtr> CommonSystem;
+#endif
 	typedef Tuple<String, ScriptCoreFactoryPtr, ScriptCoreFactoryPtr> ScriptCoreSystem;
 	
 	static void								AddCustomCore(const String& name, CoreFactoryPtr f, CoreFactoryPtr singlef);
@@ -225,7 +240,9 @@ public:
 	template <class T> static Core*			CoreSystemFn() { return new T; }
 	template <class T> static Core*			CoreSystemSingleFn() { return &Single<T>(); }
 	template <class T> static Common*		CommonSystemSingleFn() { return &Single<T>(); }
+#ifdef flagGUI
 	template <class T> static Ctrl*			CtrlSystemSingleFn() { return &Single<T>(); }
+#endif
 	template <class T> static ScriptCore*	ScriptCoreSystemFn() { return new T; }
 	template <class T> static ScriptCore*	ScriptCoreSystemSingleFn() { return &Single<T>(); }
 	inline static Vector<CoreSystem>&		CoreFactories() {static Vector<CoreSystem> list; return list;}
@@ -245,9 +262,15 @@ public:
 		AddCustomCore(name, &System::CoreSystemFn<CoreT>, &System::CoreSystemSingleFn<CoreT>);
 	}
 	
+#ifdef flagGUI
 	template <class CoreT, class CtrlT> static void		RegisterCommon(String name) {
 		CommonFactories().Add(CommonSystem(name, &System::CommonSystemSingleFn<CoreT>, &System::CtrlSystemSingleFn<CtrlT>));
 	}
+#else
+	template <class CoreT> static void		RegisterCommon(String name) {
+		CommonFactories().Add(CommonSystem(name, &System::CommonSystemSingleFn<CoreT>));
+	}
+#endif // flagGUI
 	
 	template <class CoreT> static void		RegisterScript(String name) {
 		int id = ScriptCoreFactories().GetCount();
@@ -297,10 +320,12 @@ public:
 		return *dynamic_cast<T*>(CommonSystemSingleFn<T>());
 	}
 	
+#ifdef flagGUI
 	template <class T>
 	T&										GetCommonCtrl() {
 		return *dynamic_cast<T*>(CtrlSystemSingleFn<T>());
 	}
+#endif // flagGUI
 	
 	struct NetSetting : Moveable<NetSetting> {
 		VectorMap<String, int> symbols;

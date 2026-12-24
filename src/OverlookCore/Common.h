@@ -6,9 +6,15 @@
 #undef DLOG
 #define DLOG(x)
 
+// GUI-only residue stays here but compiles away in console builds: the core
+// pkg must link WITHOUT CtrlLib/Draw/Painter (Seppo 2026-12-24 CLI ruling).
+#ifdef flagGUI
+#include <CtrlLib/CtrlLib.h>
+#include <PushNotification/PushNotification.h>
 #define IMAGECLASS OverlookImg
 #define IMAGEFILE <Overlook/Overlook.iml>
 #include <Draw/iml_header.h>
+#endif
 
 #ifdef flagMSC
 #include <intrin.h>
@@ -1162,6 +1168,7 @@ struct ExtremumCache {
 void TestExtremumCache();
 
 
+#ifdef flagGUI
 struct ArrayCtrlPrinter {
 	ArrayCtrl* list = NULL;
 	int i = 0;
@@ -1189,21 +1196,24 @@ template <class T>
 class CtrlCallbacks : public T {
 	bool visible = false;
 public:
-	
+
     virtual void LeftDown(Point pt, dword v) {T::LeftDown(pt, v); WhenLeftDown(pt, v);}
     virtual void RightDown(Point pt, dword v) {T::RightDown(pt, v); WhenRightDown(pt, v);}
 	virtual void Layout() {bool v = Ctrl::IsVisible(); if (v == true && visible == false) WhenVisible(); visible = v; T::Layout();}
-	
+
     Callback2<Point, dword> WhenRightDown, WhenLeftDown;
     Callback WhenVisible;
 };
+#endif // flagGUI
 
 
 typedef void (*ArgsFn)(int input, FactoryDeclaration& decl, const Vector<int>& args);
 
 
+#ifdef flagGUI
 void DrawVectorPoints(Draw& d, Size sz, const Vector<double>& pts);
 void DrawVectorPolyline(Draw& d, Size sz, const Vector<double>& pts, Vector<Point>& cache, int max_count=0, double zero_line=0.0);
+#endif // flagGUI
 
 
 
@@ -1258,6 +1268,7 @@ public:
 int log2_64 (uint64 value);
 
 
+#ifdef flagGUI
 struct JobProgressDislay : public Display {
 	virtual void Paint(Draw& w, const Rect& r, const Value& q, Color ink, Color paper, dword style) const {
 		w.DrawRect(r, paper);
@@ -1276,6 +1287,7 @@ struct JobProgressDislay : public Display {
 		w.DrawText(pt.x+1, pt.y+1, perc_str, fnt, GrayColor(128+64));
 	}
 };
+#endif // flagGUI
 
 
 inline void ReleaseLog(String s) {LOG(s); FileAppend fout(GetOverlookFile("release.log")); fout << s; fout.PutEol(); LOG(s);}
@@ -1364,14 +1376,15 @@ public:
 
 
 
+#ifdef flagGUI
 class CommonCtrl : public ParentCtrl {
-	
-	
+
+
 public:
 	CommonCtrl() {}
-	
+
 	virtual void Data() = 0;
-	
+
 };
 
 
@@ -1380,9 +1393,11 @@ typedef ::PushNotification::NotificationQueue NotificationQueue;
 
 inline Notification& GetNotification() {return Single<Notification>();}
 inline NotificationQueue& GetNotificationQueue() {return Single<NotificationQueue>();}
+#endif // flagGUI
 
 
 
+#ifdef flagGUI
 struct PercentDisplay : Display {
 	virtual void Paint(Draw& w, const Rect& r, const Value& q,
 		               Color ink, Color paper, dword style) const
@@ -1446,6 +1461,7 @@ struct CalendarImpactDisplay : Display {
 		w.DrawText(pt.x, pt.y+1, imp, fnt, Black());
 	}
 };
+#endif // flagGUI
 
 
 inline double NormalizeDouble(double d, int digits) {

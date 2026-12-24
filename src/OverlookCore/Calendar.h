@@ -1,6 +1,8 @@
 #ifndef _Overlook_Calendar_h_
 #define _Overlook_Calendar_h_
 
+#include "Common.h"
+#include "System.h"
 
 namespace Overlook {
 
@@ -62,7 +64,9 @@ class CalendarCommon : public Common {
 	void ParseEvent(const XmlNode& n, CalEvent& event);
 	void RefreshProbabilities();
 	int  Update(String postfix = "", bool force_update=false);
+#ifdef flagGUI
 	void UpdateAria();
+#endif
 	void UpdateLastWeek();
 	void UpdateNextWeek();
 	void SetTimeNow();
@@ -115,16 +119,18 @@ String XmlTreeString(const XmlNode& node, int indent=0, String prev_addr="");
 void XmlFix(String& c);
 
 
+#ifdef flagGUI
 class CalendarCtrl : public CommonCtrl {
 	ArrayCtrl calendar;
-	
+
 public:
 	typedef CalendarCtrl CLASSNAME;
 	CalendarCtrl();
-	
+
 	virtual void Data();
-	
+
 };
+#endif // flagGUI
 
 }
 

@@ -1,4 +1,5 @@
 uses
+	OverlookCore,
 	CtrlLib,
 	plugin/libmt,
 	Painter,
@@ -39,63 +40,22 @@ file
 	Chart.cpp,
 	GraphCtrl.h,
 	GraphCtrl.cpp,
-	Core readonly separator,
-	Common.h,
-	Common.cpp,
-	CacheBudget.cpp,
-	Core.h,
-	CoreIO.cpp,
-	Core.cpp,
-	System.h,
-	SystemQueue.cpp,
-	System.cpp,
 	SimBroker.h,
 	SimBroker.cpp,
 	Utils.h,
 	Utils.cpp,
-	HistoricalData.h,
-	HistoricalData.cpp,
-	Provenance.h,
-	Provenance.cpp,
-	VenueRegistry.h,
-	VenueRegistry.cpp,
-	CodecSPI.h,
-	CodecSPI.cpp,
-	L1WindowCache.h,
-	L1WindowCache.cpp,
-	CacheV2.h,
-	CacheV2.cpp,
-	SubM1Store.h,
-	SubM1Store.cpp,
-	SubM1Rec.h,
-	SubM1Rec.cpp,
-	ScratchStore.h,
-	ScratchStore.cpp,
-	IndCache.h,
-	IndCache.cpp,
 	OrderRouter.h,
 	OrderRouter.cpp,
 	ViewBoundary.h,
 	ViewBoundary.cpp,
-	MergeReceipt.h,
-	MergeReceipt.cpp,
 	OverlookEntry.h,
 	PluginReg.h,
-	Indicators.h,
-	Indicators.cpp,
 	Optimizer.h,
 	Arbitrage.h,
 	Arbitrage.cpp,
-	CoreList.h,
-	CoreList.cpp,
 	AriaScraper.h,
 	AriaScraper.cpp,
-	Common readonly separator,
-	DataBridge.h,
-	DataBridgeCommon.cpp,
-	DataBridge.cpp,
-	Calendar.h,
-	Calendar.cpp,
+	DataBridge readonly separator,
 	Server.h,
 	Server.cpp,
 	ActiveSession.cpp,
@@ -121,11 +81,16 @@ file
 	Martingale.h,
 	Martingale.cpp;
 
-// App ownership moved out (task #35): the GUI_APP_MAIN wrapper and app entry
-// now live in src/OverlookApp; Overlook is library-only. Mainconfig block
-// restored pending parser bisection of "Invalid package".
+// Core split 2026-12-24 (CLI ruling): the pure data path -- System/Core stores,
+// CacheV2/L1, HistoricalData, SubM1*, CodecSPI, IndCache, DataBridge(+Common),
+// VenueRegistry/Provenance/ScratchStore/MergeReceipt, Common minus GUI residue
+// -- moved to src/OverlookCore so console tools avoid CtrlLib/Draw recursion.
+// This pkg keeps the GUI half and uses OverlookCore for the rest.
+// App ownership (task #35): GUI_APP_MAIN lives in src/OverlookApp.
+// NOTE: do NOT use the word "l-i-n-k" in .upp comments -- umk reads everything
+// after it as extra linker inputs (LNK1181 on a bogus *.obj).
+
 mainconfig
 	"" = "GUI MT OVERLOOK_APP",
 	"" = "GUI MT USEMALLOC OVERLOOK_APP",
 	"" = "GUI MT X11 OVERLOOK_APP";
-

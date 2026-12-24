@@ -1,6 +1,11 @@
 #ifndef _Overlook_CoreList_h_
 #define _Overlook_CoreList_h_
 
+#include "Common.h"
+#include "System.h"
+#include "Core.h"
+#include "DataBridge.h"
+
 namespace Overlook {
 
 class CoreList : Moveable<CoreList> {

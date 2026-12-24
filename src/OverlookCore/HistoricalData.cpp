@@ -1,4 +1,7 @@
 ﻿#include "Overlook.h"
+#include "System.h"
+#include "Core.h"
+#include "HistoricalData.h"
 #include "CodecSPI.h"     // P3 Task #22: Codec SPI for compressed value column storage
 #include "CacheV2.h"      // P3 Task #23: block-boundary index sidecars + reader path
 #include "L1WindowCache.h"// P4 Task #26: L1 tier the wired page-in path serves through

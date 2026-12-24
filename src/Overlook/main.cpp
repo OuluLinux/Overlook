@@ -1,15 +1,15 @@
 #include "Overlook.h"      // required FIRST: establishes Upp/UPP namespaces before other headers pull Draw/iml_header.h
-#include "VenueRegistry.h"
-#include "CodecSPI.h"
-#include "L1WindowCache.h"   // storage-v2 P4: -l1bench headless verification
-#include "CacheV2.h"         // storage-v2 P3 #23: -v2rt round-trip verification
-#include "SubM1Store.h"      // storage-v2 P5 #27: -subm1bench class-B store verification
-#include "SubM1Rec.h"        // storage-v2 P5 #28: -s1rec recorder fold/persist
-#include "ScratchStore.h"    // storage-v2 P6 #30/#31: -winpolicy / -scratchbench verification
-#include "IndCache.h"        // storage-v2 P7 #32: -indcache validity-semantics verification
+#include <OverlookCore/VenueRegistry.h>
+#include <OverlookCore/CodecSPI.h>
+#include <OverlookCore/L1WindowCache.h>   // storage-v2 P4: -l1bench headless verification
+#include <OverlookCore/CacheV2.h>         // storage-v2 P3 #23: -v2rt round-trip verification
+#include <OverlookCore/SubM1Store.h>      // storage-v2 P5 #27: -subm1bench class-B store verification
+#include <OverlookCore/SubM1Rec.h>        // storage-v2 P5 #28: -s1rec recorder fold/persist
+#include <OverlookCore/ScratchStore.h>    // storage-v2 P6 #30/#31: -winpolicy / -scratchbench verification
+#include <OverlookCore/IndCache.h>        // storage-v2 P7 #32: -indcache validity-semantics verification
 #include "OrderRouter.h"     // storage-v2 P8 #33: -orderroute routing-policy verification
 #include "ViewBoundary.h"    // storage-v2 P9 #34: -viewbound rendering-boundary contract verification
-#include "MergeReceipt.h"    // task #24: -mergereceipt structured-receipt builder goldens
+#include <OverlookCore/MergeReceipt.h>    // task #24: -mergereceipt structured-receipt builder goldens
 #include "PluginReg.h"       // task #35: external-plugin INITBLOCK registration seam
 #include "OverlookEntry.h"   // task #35: declares StartOverlook + OVERLOOK_MAIN for embedders
 
@@ -23,30 +23,8 @@ using namespace Overlook;
 #define IMAGEFILE <Overlook/Overlook.iml>
 #include <Draw/iml_source.h>
 
-namespace Config {
-INI_BOOL(import_data, false, "Import historical data from CSV");
-INI_BOOL(use_internet_m1_data, false, "Download M1 data from Internet");
-INI_BOOL(wait_mt4, false, "Wait for MT4 to respond");
-INI_BOOL(have_sys_signal, false, "Use system signal money management");
-INI_BOOL(fixed_tplimit, false, "Use fixed take-profit level");
-INI_STRING(arg_addr, "127.0.0.1", "Host address");
-INI_INT(arg_port, 42000, "Host port");
-INI_INT(start_time, 0, "Starting time");
-INI_INT(server_port, 17001, "Server listening port");
-INI_INT(server_max_sessions, 100, "Server max simultaneous client sessions");
-INI_STRING(server_title, "Unnamed server", "Server title");
-INI_INT(mem_budget_mb, 1024, "Hard cap (MB) on resident runtime cache memory in interactive sessions; 0 or less = unlimited");
-INI_BOOL(compress_v2, true, "Storage-v2 P3: write compressed value columns on -import (flipped ON by Seppo 2026-12-23 after the purge-rebuild verified; reader-side support landed with tasks 22/24)");
-INI_INT(l1_cache_mb, 256, "Storage-v2 P4: budget cap (MB) on the L1 converted-window cache; 0 or less = no L1 enforcement");
-INI_INT(scratch_mb, 512, "Storage-v2 P6 #31: byte cap (MB) on disk-backed f64 scratch under tmp\\scratch; LRU-swept, never permanent residence; 0 or less disables sweeping");
-INI_INT(indcache_mb, 64, "Storage-v2 P7 #32: byte cap (MB) on the indicator-validity manifest tree under tmp\\indcache; class-dominant LRU sweep (automated yields to human); 0 or less disables sweeping");
-
-INI_BOOL(email_enable, false, "Enable email autochartist events");
-INI_STRING(email_user, "", "Email username");
-INI_STRING(email_pass, "", "Email password");
-INI_STRING(email_server, "", "Email server");
-INI_INT(email_port, 0, "Email port");
-};
+// Config ini definitions moved to the core pkg (src/OverlookCore/Config.cpp)
+// so console binaries link them without dragging this GUI TU along.
 
 
 
@@ -367,6 +345,60 @@ static void ChartDiagRun(const String& spec) {
 		fo << "rect i=" << i << " x=" << rc.left << " y=" << rc.top
 		   << " w=" << rc.GetWidth() << " h=" << rc.GetHeight() << "\n";
 	}
+
+	// Full-buffer occupancy + candle-shape census (S1 sparse-render question,
+	// Seppo 2026-12-24): thin proxy identical to GraphThinRow -- vol-slot<=0
+	// AND low==0 AND high==0. Reports occupied/thin counts, empty-run length
+	// histogram, and how often occupied candles are flat-topped (high==open)
+	// vs wicky, so "every-Nth candle + deep lower wick" claims get numbers.
+	{
+		int nn = top->GetBuffer(4).GetCount();   // time column defines rows
+		int occ = 0, thin = 0;
+		int max_run = 0, run_at = -1, cur_run = 0;
+		int h1=0, h2=0, h3=0, h4=0, h5=0, hbig=0;  // gap-length buckets 1,2,3,5,10,>=60ish
+		int flat_top = 0, hi_gt_open = 0, lo_lt_open = 0, wdy_low = 0;
+		double sum_dlo = 0, sum_dhi = 0;
+		for (int j = 0; j < nn; j++) {
+			double v0 = top->GetBufferValue(0, j);
+			double v1 = top->GetBufferValue(1, j);
+			double v2 = top->GetBufferValue(2, j);
+			double v3 = top->GetBufferValue(3, j);
+			bool t = (v3 <= 0.0 && v1 == 0.0 && v2 == 0.0);
+			if (t) {
+				thin++;
+				cur_run++;
+				if (cur_run > max_run) { max_run = cur_run; run_at = j - cur_run + 1; }
+			}
+			else {
+				occ++;
+				if (cur_run == 1) h1++;
+				else if (cur_run == 2) h2++;
+				else if (cur_run == 3) h3++;
+				else if (cur_run <= 5) h4++;
+				else if (cur_run < 60) h5++;
+				else hbig++;
+				cur_run = 0;
+				if (v2 == v0) flat_top++;
+				if (v2 > v0)  hi_gt_open++;
+				if (v1 < v0)  lo_lt_open++;
+				double dlo = v0 - v1, dhi = v2 - v0;
+				if (dlo > 0 && dhi <= 0) wdy_low++;   // one-sided downward excursion
+				sum_dlo += dlo; sum_dhi += dhi;
+			}
+		}
+		fo << "# census rows=" << nn << " occupied=" << occ << " thin=" << thin
+		   << " occ_pct=" << (nn > 0 ? 100.0 * occ / nn : 0.0) << "\n";
+		fo << "# empties_between_occupied: run1=" << h1 << " run2=" << h2
+		   << " run3=" << h3 << " run4_5=" << h4 << " run6_59=" << h5
+		   << " run60plus=" << hbig << " max_run=" << max_run
+		   << " max_run_at_row=" << run_at << "\n";
+		fo << "# shapes(occupied): flat_top(h==o)=" << flat_top
+		   << " h>o=" << hi_gt_open << " l<o=" << lo_lt_open
+		   << " low_only_excurse=" << wdy_low
+		   << " mean_dlo=" << (occ > 0 ? sum_dlo / occ : 0.0)
+		   << " mean_dhi=" << (occ > 0 ? sum_dhi / occ : 0.0) << "\n";
+	}
+
 	fo << "# DONE" << "\n";
 	fo.Close();
 	ReleaseLog("DIAG wrote " + out + " rects=" + IntStr(g_diag_candle_rects.GetCount()));

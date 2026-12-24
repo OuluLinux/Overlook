@@ -1,4 +1,5 @@
 #include "Overlook.h"
+#include "Core.h"
 #include "CacheV2.h"      // storage-v2 P3 #23: HasV2Index guard in Put()
 
 namespace Overlook {

@@ -1,4 +1,5 @@
-#include "Overlook.h"        // required FIRST: establishes Upp/UPP namespaces (house rule)
+﻿#include "Overlook.h"        // required FIRST: establishes Upp/UPP namespaces (house rule)
+#include "System.h"
 #include "ScratchStore.h"    // Job (System.h via Overlook.h) needed by the -winpolicy harness
 
 namespace Overlook {

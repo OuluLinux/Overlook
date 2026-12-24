@@ -1,4 +1,6 @@
-#include "Overlook.h"
+﻿#include "Overlook.h"
+#include "Common.h"
+#include "System.h"
 #ifdef flagWIN32
 #include <Windows.h>
 #include <Mmsystem.h>
@@ -284,6 +286,7 @@ void TestExtremumCache() {
 
 
 
+#ifdef flagGUI
 void DrawVectorPoints(Draw& id, Size sz, const Vector<double>& data) {
 	double min = +DBL_MAX;
 	double max = -DBL_MAX;
@@ -381,6 +384,7 @@ void DrawVectorPolyline(Draw& id, Size sz, const Vector<double>& data, Vector<Po
 		}
 	}
 }
+#endif // flagGUI
 
 // Check LOCK() macro always for optimization break-ups
 void TestLockMacro() {

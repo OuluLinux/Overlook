@@ -1,6 +1,8 @@
 #ifndef _Overlook_Core_h_
 #define _Overlook_Core_h_
 
+#include "Common.h"
+#include "System.h"
 
 namespace Overlook {
 using namespace Upp;

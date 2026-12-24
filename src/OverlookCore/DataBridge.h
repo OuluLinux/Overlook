@@ -2,6 +2,9 @@
 #define _Overlook_DataBridge_h_
 
 #include <plugin/libmt/libmt.h>
+#include "Common.h"
+#include "Core.h"
+#include "System.h"
 
 
 
@@ -210,13 +213,15 @@ public:
 
 
 
+#ifdef flagGUI
 class DataBridgeCtrl : public CommonCtrl {
-	
+
 public:
 	DataBridgeCtrl() {}
 	virtual void Data() {}
-	
+
 };
+#endif // flagGUI
 
 }
 

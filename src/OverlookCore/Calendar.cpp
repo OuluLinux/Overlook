@@ -1,4 +1,10 @@
 #include "Overlook.h"
+#include "Common.h"
+#include "System.h"
+#include "Calendar.h"
+#ifdef flagGUI
+#include <Overlook/AriaScraper.h>   // UpdateAria only exists in GUI builds
+#endif
 #include <plugin/tidy/tidy.h>
 
 #undef DLOG
@@ -208,7 +214,9 @@ void CalendarCommon::Start() {
 		last_week_update = now;
 		UpdateLastWeek();
 		UpdateNextWeek();
-		UpdateAria();
+#ifdef flagGUI
+		UpdateAria();   // Aria scrape lives in the GUI pkg (AriaScraper); console builds skip it
+#endif
 		StoreThis();
 	}
 	lock.Leave();
@@ -389,6 +397,7 @@ void CalendarCommon::ParseEvent(const XmlNode& n, CalEvent& event) {
 
 
 
+#ifdef flagGUI
 void CalendarCommon::UpdateAria() {
 	AriaCommon& ac = GetAriaCommon();
 	const ForexManager& fm = ac.GetForexManager();
@@ -423,6 +432,7 @@ void CalendarCommon::UpdateAria() {
 	Sort(events, CalEvent());
 	TrimDuplicateEvents();
 }
+#endif // flagGUI
 
 void CalendarCommon::UpdateLastWeek() {
 	Date now = GetUtcTime();
@@ -794,6 +804,7 @@ bool CalendarCommon::IsMajorSpeak() {
 
 
 
+#ifdef flagGUI
 CalendarCtrl::CalendarCtrl() {
 	Add(calendar.SizePos());
 	
@@ -836,5 +847,6 @@ void CalendarCtrl::Data() {
 	if (!row)
 		calendar.Set(0, 1, "No events...");
 }
+#endif // flagGUI
 
 }

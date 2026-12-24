@@ -1,6 +1,12 @@
 #ifndef _Overlook_Indicators_h_
 #define _Overlook_Indicators_h_
 
+#include "Common.h"
+#include "System.h"
+#include "Core.h"
+#include "CoreList.h"
+#include "DataBridge.h"
+
 /*
 	Inspect OsMA to see how SubCores and inputs with custom arguments compares.
 	It has custom argument implementation, with SubCore implementation as commented.
@@ -2242,12 +2248,13 @@ public:
 
 
 class ExampleAdvisor : public Core {
-	
+
+#ifdef flagGUI
 	struct TrainingCtrl : public JobCtrl {
 		Vector<Point> polyline;
 		virtual void Paint(Draw& w);
 	};
-	
+#endif
 	bool TrainingBegin();
 	bool TrainingIterator();
 	bool TrainingEnd();

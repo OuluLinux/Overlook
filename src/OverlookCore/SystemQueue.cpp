@@ -1,4 +1,8 @@
-#include "Overlook.h"
+﻿#include "Overlook.h"
+#include "System.h"
+#include "Core.h"
+#include "Indicators.h"
+#include "HistoricalData.h"
 
 namespace Overlook {
 

@@ -19,16 +19,16 @@ using namespace Upp;
 #include <CtrlCore/lay.h>
 
 #include "Optimizer.h"
-#include "Common.h"
+#include <OverlookCore/Common.h>
 #include "SimBroker.h"
-#include "System.h"
-#include "Calendar.h"
-#include "Core.h"
+#include <OverlookCore/System.h>
+#include <OverlookCore/Calendar.h>
+#include <OverlookCore/Core.h>
 #include "Utils.h"
-#include "HistoricalData.h"
-#include "DataBridge.h"
-#include "CoreList.h"
-#include "Indicators.h"
+#include <OverlookCore/HistoricalData.h>
+#include <OverlookCore/DataBridge.h>
+#include <OverlookCore/CoreList.h>
+#include <OverlookCore/Indicators.h>
 #include "AriaScraper.h"
 #include "GraphCtrl.h"
 #include "Chart.h"

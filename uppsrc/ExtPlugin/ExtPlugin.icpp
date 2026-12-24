@@ -1,4 +1,4 @@
-#include "DwsPlugin.h"
+#include "ExtPlugin.h"
 
 NAMESPACE_UPP
 
@@ -6,8 +6,8 @@ INITBLOCK {
 	// The entire linkage: compiling this .icpp into ANY main binary that uses
 	// this package IS the plugin registration (static-initializer chain, same
 	// mechanism as U++ image maps). No manifests, no exports, no linker games.
-	// uppsrc/DwsMain is the first such binary (mgr task #36).
-	::Overlook::RegisterOverlookPlugin<DwsPluginInit>();
+	// uppsrc/ExtPluginMain is the first such binary (mgr task #36).
+	::Overlook::RegisterOverlookPlugin<ExtPluginInit>();
 }
 
 END_UPP_NAMESPACE

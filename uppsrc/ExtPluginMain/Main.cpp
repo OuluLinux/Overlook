@@ -1,10 +1,11 @@
 // ============================================================================
-// The external-main embedding shape for the DecompWallStreet side (mgr task
-// #36; route 3 of the PluginEmbeddingStrategy, seam shipped by mgr task #35):
-//   1. .upp uses: Overlook + our plugin pkg(s)   [see DwsMain.upp]
+// The external-main embedding shape (mgr task #36; route 3 of the
+// PluginEmbeddingStrategy, seam shipped by mgr task #35; generic naming per
+// Seppo 2026-12-24 -- no product branding):
+//   1. .upp uses: Overlook + our plugin pkg(s)   [see ExtPluginMain.upp]
 //   2. this file: one include + the macro         [nothing else]
 //
-// DwsPlugin registers itself via INITBLOCK RegisterOverlookPlugin<T>() in its
+// ExtPlugin registers itself via INITBLOCK RegisterOverlookPlugin<T>() in its
 // .icpp; Overlook::StartOverlook() runs all registered plugins at boot, after
 // ini/system bootstrap and before loader/dialog work. StartOverlook() owns the
 // FULL standard session (CLI/headless dispatch, GUI event loop, teardown) and

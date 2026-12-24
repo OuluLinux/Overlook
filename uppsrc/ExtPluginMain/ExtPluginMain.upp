@@ -1,0 +1,11 @@
+uses
+	Overlook,
+	ExtPlugin;
+
+description "External wrapper MAIN package (mgr task #36): embeds the Overlook pkg + our ExtPlugin pkg and boots via OVERLOOK_MAIN. Builds a normal GUI exe with full symbols (.pdb beside it) so dbg.exe yields real call stacks when our plugin crashes. Pattern reference: examples/PluginMain.";
+
+file
+	Main.cpp;
+
+mainconfig
+	"" = "GUI";

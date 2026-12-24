@@ -1,0 +1,8 @@
+uses
+	Overlook;
+
+description "Generic external C++ plugin package (mgr task #36 pattern): registers itself via INITBLOCK from its .icpp into the Overlook plugin registry (PluginReg.h seam). Generic host-plugin home -- feature content per future tasks. Pattern reference: examples/DemoPlugin.";
+
+file
+	ExtPlugin.h,
+	ExtPlugin.icpp;

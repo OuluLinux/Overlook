@@ -394,3 +394,11 @@ binary; passes 197-206 verified mid-blocker, capture 29.5 MB growing).
 -, Launcher wrapper bin/s1rec-daemon.cmd: cds to repo root FIRST (cwd-sensitivity: tmp/subm1 + s1cap + s1ondemand audit all resolve against launch cwd), prefers the current release artifact exe and falls back to bin/Overlook.exe, and guards against stacking a second daemon on an existing Overlook.exe (guard test-passed live against PID 27552).
 - Delivery: Startup-folder shortcut Overlook-S1Recorder.lnk (minimized window). schtasks ONLOGON registration was tried first but refused with access-denied - this shell is not elevated; Startup folder needs no admin and survives reboot+logon, which matches the daemon reality anyway (MT4 RPC bridge only lives inside the user session).
 - Note: bin/Overlook.exe staged copy could not be refreshed while the daemon holds it mapped; task points at the artifact-dir exe instead. Refreshing/retiring the stale staged copy needs a maintenance window (daemon restart; offset-resume makes that safe by design).
+
+## S15/S30 on-demand derivation - VERIFIED (completes the fold coverage)
+-, From bin (live daemon writes bin/tmp/subm1): S15 diag -> ONDEMAND OK gran=15 rows=29733, chart bars=29733 EXACT match, prices 1.06686..1.06867 coherent, latest-bar open/low/high aligned, 233 rects painted.
+-, S30 diag -> ONDEMAND OK gran=30 rows=14867, chart bars=14867 EXACT match. Both newer than the S5 evidence (last=1798084290 vs 1798068685) - folding tracks the live capture cursor.
+-, Arithmetic sanity: span 445,980 s / 15 = 29,732+1 rows; / 30 = 14,866+1 rows. Fold math correct for all three derived TFs (S5 was 86,071 = span/5+1).
+-, Renderer-role translation confirmed working on derived slots: buf3 (vol-slot) carries tick_count 1-4 per bucket as designed (renderer buffer-role memo).
+- Gotcha re-confirmed the hard way: running -diag from the REPO ROOT makes the fold look at root tmp/subm1 - a stale partial copy there (prov short) -> named REFUSE. The live store lives under bin/tmp/subm1; all diag runs belong in bin (cwd pitfall memo).
+- Note: bin/tmp/s1ondemand.txt audit file truncates per process launch, so one TF per launch when collecting evidence.

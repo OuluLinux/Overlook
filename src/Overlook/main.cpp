@@ -1018,6 +1018,8 @@ void StartOverlook() {
 	Vector<String> s1derive_tokens; // optional [seconds] token
 	bool seedsubm1mode = false;    // -seedsubm1 class-B store -> chart cache materializer (#29 phase 2 stage B)
 	Vector<String> seedsubm1_tokens; // optional [SYMBOL] token (staged verification subset)
+	bool ondemandmode = false;     // -ondemand headless probe of the CreateCore sub-minute hook (GUI-task follow-up)
+	Vector<String> ondemand_tokens;  // optional [SYMBOL] [S<gran>] tokens
 	bool winpolicymode = false;    // -winpolicy eviction-ordering policy goldens (P6 #30)
 	Vector<String> winpolicy_tokens; // optional tokens (accepted, currently unused)
 	bool scratchbenchmode = false; // -scratchbench disk-backed scratch store verification (P6 #31)
@@ -1107,6 +1109,12 @@ void StartOverlook() {
 			seedsubm1mode = true;
 			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
 				seedsubm1_tokens.Add(args[j]);
+		}
+		// -ondemand optional [SYMBOL] [S<gran>] tokens, same collection pattern
+		if (args[i] == "-ondemand") {
+			ondemandmode = true;
+			for (int j = i + 1; j < args.GetCount() && args[j][0] != '-'; j++)
+				ondemand_tokens.Add(args[j]);
 		}
 		// -winpolicy optional tokens, same collection pattern (unused for now)
 		if (args[i] == "-winpolicy") {
@@ -1307,7 +1315,7 @@ void StartOverlook() {
 	// by design, and -diag/-merge/download-only runs must not evict underfoot.
 	// (-hstinfo above never reaches a System, so nothing to switch off there.)
 	if (Config::import_data || mergemode || !diag_spec.IsEmpty() || Config::use_internet_m1_data
-	    || seedsubm1mode)
+	    || seedsubm1mode || ondemandmode)
 		CacheBudget::Get().SetEnabled(false);
 
 	{
@@ -1348,6 +1356,16 @@ void StartOverlook() {
 		// as every other early-return CLI path.
 		if (seedsubm1mode) {
 			SeedSubm1Run(seedsubm1_tokens);
+			GetSystem().Deinit();
+			Thread::ShutdownThreads();
+			return;
+		}
+
+		// -ondemand: headless drive of the CreateCore sub-minute materialization
+		// hook (same post-loader placement requirement as -seedsubm1: symbol
+		// table + runtime cache suffixes must exist first). Same teardown.
+		if (ondemandmode) {
+			OnDemandProbeRun(ondemand_tokens);
 			GetSystem().Deinit();
 			Thread::ShutdownThreads();
 			return;

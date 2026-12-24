@@ -170,6 +170,12 @@ void SeedSubm1Run(const Vector<String>& tokens);
 // the pre-hook behavior). Returns true when the slot is ready-or-fresh.
 bool EnsureSubMinuteSlotForTf(int sym_id, int tf_id, String& why);
 
+// Headless probe (Seppo GUI-task follow-up, 2026-12-24): -ondemand [SYMBOL]
+// [S<gran>] -- drives the SAME CreateCore hook path as selecting an S-row in
+// a chart, without UI interaction. No filter = every symbol x S1/S5/S15/S30.
+// Every outcome also lands named in tmp\s1ondemand.txt via the audited fold.
+void OnDemandProbeRun(const Vector<String>& tokens);
+
 }
 
 #endif

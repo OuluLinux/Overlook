@@ -4577,4 +4577,55 @@ bool EnsureSubMinuteSlotForTf(int sym_id, int tf_id, String& why) {
 	return ok;
 }
 
+// ---------------------------------------------------------------------------
+// -ondemand headless probe: same audited hook, no chart needed. Tokens:
+//   [SYMBOL]        one system symbol name (default: every symbol)
+//   [S<gran>]       S1/S5/S15/S30 subset (default: all four)
+// Console gets a PROBE line per attempt; the authoritative named outcomes
+// (OK / REFUSE) still flow through OndemandBuildSlotLocked into
+// tmp\s1ondemand.txt exactly as a GUI selection would produce them.
+// ---------------------------------------------------------------------------
+void OnDemandProbeRun(const Vector<String>& tokens) {
+	System& sys = GetSystem();
+	String sym_filter = tokens.GetCount() > 0 ? tokens[0] : String();
+
+	Vector<int> grans;
+	if (tokens.GetCount() > 1) {
+		String g = tokens[1];
+		if (g.GetCount() > 0 && g[0] == 'S')
+			g = g.Mid(1);
+		int gv = Atoi(g);
+		if (gv > 0)
+			grans.Add(gv);
+	}
+	else
+		grans.Add(1), grans.Add(5), grans.Add(15), grans.Add(30);
+
+	int ok_n = 0, refuse_n = 0;
+	for (int i = 0; i < sys.GetSymbolCount(); i++) {
+		const String& name = sys.GetSymbol(i);
+		if (!sym_filter.IsEmpty() && name != sym_filter)
+			continue;
+		for (int gi = 0; gi < grans.GetCount(); gi++) {
+			int gran = grans[gi];
+			String want = Format("S%d", gran);
+			int tfi = -1;
+			for (int t = 0; t < sys.GetPeriodCount(); t++) {
+				if (sys.GetPeriodString(t) == want) { tfi = t; break; }
+			}
+			if (tfi < 0) {
+				Cout() << "ONDEMANDPROBE SKIP period row " << want << " not in table\n";
+				continue;
+			}
+			String why;
+			bool ok = EnsureSubMinuteSlotForTf(i, tfi, why);
+			if (ok) ok_n++; else refuse_n++;
+			Cout() << (ok ? "ONDEMANDPROBE OK      " : "ONDEMANDPROBE REFUSED   ")
+			       << name << " " << want << " : " << why << "\n";
+		}
+	}
+	Cout() << "ONDEMANDPROBE DONE symbols_filter=" << (sym_filter.IsEmpty() ? "(all)" : sym_filter)
+	       << " ok=" << ok_n << " refused=" << refuse_n << "\n";
+}
+
 }

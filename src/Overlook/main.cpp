@@ -959,7 +959,12 @@ static void L1BenchRun(const Vector<String>& tokens) {
 	       << " -> " << (fails == 0 ? "PASS" : "FAIL") << "\n";
 }
 
-GUI_APP_MAIN {
+// StartOverlook(): the single static embedding entry (OverlookEntry.h).
+// Body extracted byte-for-byte from the old GUI_APP_MAIN block -- CLI
+// dispatch, loader boot, GUI event loop and teardown included unchanged.
+namespace Overlook {
+
+void StartOverlook() {
 	//GenerateNets();
 	WriteKeepalive();
 	
@@ -1372,3 +1377,8 @@ GUI_APP_MAIN {
 	Thread::ShutdownThreads();
 }
 
+} // namespace Overlook
+
+GUI_APP_MAIN {
+	StartOverlook();
+}

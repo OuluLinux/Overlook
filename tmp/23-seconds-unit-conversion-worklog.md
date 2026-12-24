@@ -438,3 +438,9 @@ Verification (release build, one diag launch per TF):
 - M1 regression: thins_skipped=0, identical tight band hi=1.175393 lo=1.172907 -- class-A behavior byte-for-byte unaffected.
 
 Build-note gotcha re-encountered: uppbuilder can exit non-zero while the cmd &-chain still prints BUILD_EXIT=0 (ERRORLEVEL captured across & is unreliable) -- always confirm via the build log tail ("Build succeeded" / "There were errors"), not the echoed code. One compile error caught this way (GetBufferValue is not const -> helper takes Core& not const Core&).
+## StartOverlook() embedding entry - SHIPPED (PluginEmbeddingStrategy route-3 prerequisite #1)
+
+- The entire GUI_APP_MAIN body (~410 lines: ini setup, loader window, every CLI/headless dispatch, GUI event loop, teardown) extracted BYTE-FOR-BYTE into Overlook::StartOverlook(); main.cpp now ends with a one-line GUI_APP_MAIN { StartOverlook(); } wrapper. Semantics unchanged; bare `return;` early-exits carry over verbatim (void contract identical to the old main-shaped block).
+- New header src/Overlook/OverlookEntry.h: declares ::Overlook::StartOverlook() for external packages plus the convenience macro #define OVERLOOK_MAIN GUI_APP_MAIN { ::Overlook::StartOverlook(); }. Documents the external-dev repo shape (plugin pkg + new main pkg, Overlook pkg loses flagMAIN ownership) and flags the DLL-useflag mainconfig variant as NOT yet implemented (tracked with the strategy memory).
+- Verification: release build green; -viewbound 29/29 PASS (post-loader dispatch intact); EURUSD S5 diag through the new entry: ONDEMAND OK rows=98045 rendered, GAP policy live in the same shot (thins_skipped=165, paint band 1.06981..1.07045).
+- Not done here (deliberately): flagMAIN/GUI_APP_MAIN strip from the Overlook pkg and the DLL-useflag build variant -- those land when an actual external main package exists to test against (DecompWallStreet agent's repo). StartOverlook()+macro are the enabling pieces they asked for.

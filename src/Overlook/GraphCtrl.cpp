@@ -878,8 +878,28 @@ void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
 		d.DrawText(bx + 4, by + 3, wt, StdFont(), pen);
 		break;
 	}
+	case OBJ_FIBO_RETRACE: {
+		// G5c tier-2: geometry DERIVED at paint time from the two base anchors;
+		// nothing extra is stored. Standard MT4 level set; each level price
+		// interpolates linearly between a0.price (0%) and a1.price (100%).
+		static const double LVLS[7] = {0.0, 0.236, 0.382, 0.5, 0.618, 0.764, 1.0};
+		int x0 = XAt(co.a0.time), y0 = YAt(co.a0.price);
+		int x1 = XAt(co.a1.time), y1 = YAt(co.a1.price);
+		d.DrawLine(x0, y0, x1, y1, wdt, pen);          // the swing itself
+		int lx = Upp::max(x0, x1);                     // levels run rightward
+		if (lx < r.left) lx = r.left;
+		for(int k = 0; k < 7; k++) {
+			double pr = co.a0.price + LVLS[k] * (co.a1.price - co.a0.price);
+			int ly = YAt(pr);
+			d.DrawLine(lx, ly, r.right, ly, wdt, pen);
+			String cap = Format("%0.1f%%", LVLS[k] * 100.0) + "  " + FormatDoubleFix(pr, 5);
+			WString wt(cap);
+			d.DrawText(r.right - 160, ly - fonth - 2, wt, StdFont(), pen);
+		}
+		break;
+	}
 	default:
-		break;   // tier-2 types arrive in G5c; unknown values draw nothing
+		break;   // further tier-2 families arrive in later G5c commits
 	}
 
 	// G5b: selection decoration -- hollow squares at the used anchors, drawn in
@@ -946,6 +966,7 @@ int GraphCtrl::ObjAnchorPts(const ChartObject& co, Point out[3]) const {
 		out[0] = Point((r.left + r.right) / 2, ObjY(co.a0.price));
 		return 1;
 	case OBJ_TREND: case OBJ_RAY: case OBJ_SEGMENT: case OBJ_RECTANGLE:
+	case OBJ_FIBO_RETRACE:
 		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
 		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
 		return 2;
@@ -1044,6 +1065,18 @@ int GraphCtrl::HitObject(Point p, int& anchor_out) {
 			int bx = co.type == OBJ_PRICE_LABEL_LEFT ? r.left + 2 : r.right - bw - 2;
 			int by = Upp::clamp(y - bh / 2, r.top, r.bottom - bh);
 			if (p.x >= bx && p.x <= bx + bw && p.y >= by && p.y <= by + bh) return i;
+			break;
+		}
+		case OBJ_FIBO_RETRACE: {
+			// Body = the whole level-field region: horizontally from the leftmost
+			// anchor onward (levels span to the pane's right edge), vertically
+			// bounded by the extreme anchor prices (levels interpolate between
+			// them, so extremes sit at L=0% / L=100%).
+			int L = Upp::min(pts[0].x, pts[1].x);
+			double plo = Upp::min(co.a0.price, co.a1.price);
+			double phi = Upp::max(co.a0.price, co.a1.price);
+			int yT = ObjY(phi) - TH, yB = ObjY(plo) + TH;
+			if (p.x >= L && p.x <= r.right && p.y >= yT && p.y <= yB) return i;
 			break;
 		}
 		default:

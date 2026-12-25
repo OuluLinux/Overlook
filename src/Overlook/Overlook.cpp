@@ -387,8 +387,8 @@ void Overlook::InsertMenu(Bar& bar) {
 		b.Add(false, "Gann Fan", Callback());
 		b.Add(false, "Gann Grid", Callback());
 	});
-	bar.Sub("Fibonacci", [](Bar& b) {
-		b.Add(false, "Retracement", Callback());
+	bar.Sub("Fibonacci", [=](Bar& b) {   // G5c: Retracement live; rest stay stubs
+		b.Add(true, "Retracement", [=] { InsertChartObject(OBJ_FIBO_RETRACE); });
 		b.Add(false, "Time Zones", Callback());
 		b.Add(false, "Fan", Callback());
 		b.Add(false, "Arcs", Callback());
@@ -663,7 +663,7 @@ void Overlook::InsertChartObject(int type) {
 
 	int sym = c->GetSymbol(), tf = c->GetTf();
 	bool two = type == OBJ_TREND || type == OBJ_RAY || type == OBJ_SEGMENT ||
-	             type == OBJ_RECTANGLE;
+	             type == OBJ_RECTANGLE || type == OBJ_FIBO_RETRACE;
 	bool three = type == OBJ_TRIANGLE || type == OBJ_ELLIPSE;
 	if (two || three)
 		ChartObjects::Create(sym, tf, name, type, t, p, t2, p2);

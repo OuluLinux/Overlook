@@ -1376,9 +1376,10 @@ enum {
 	OBJ_MARK_STOP,
 	OBJ_MARK_CHECK,
 	OBJ_PRICE_LABEL_LEFT,
-	OBJ_PRICE_LABEL_RIGHT
-	// Tier 2 (derived families: fibo/channel/gann/time-zones) land in G5c as
-	// additional enum values + paint branches; deliberately absent here.
+	OBJ_PRICE_LABEL_RIGHT,
+	// Tier 2 (derived families) start here in G5c. Derived geometry is computed
+	// at paint time from the base anchors -- only the base anchors persist.
+	OBJ_FIBO_RETRACE       // MT4-standard retracement levels over an a0..a1 swing
 };
 // Legacy aliases: v1 declared OBJ_ARROW_BUY/OBJ_ARROW_SELL; those slots never
 // carried data (AddObject was never called pre-G5a), aliases kept so any

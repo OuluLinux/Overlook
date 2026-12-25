@@ -180,7 +180,8 @@ String ObjectTypeName(int type) {
 	case OBJ_MARK_CHECK:     return "Mark check";
 	case OBJ_PRICE_LABEL_LEFT: return "Price label left";
 	case OBJ_PRICE_LABEL_RIGHT:return "Price label right";
-	default: return Format("Type %d", type);   // tier-2 values arrive in G5c
+	case OBJ_FIBO_RETRACE:   return "Fibonacci retracement";
+	default: return Format("Type %d", type);
 	}
 }
 

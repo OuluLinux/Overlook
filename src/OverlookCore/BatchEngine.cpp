@@ -1261,7 +1261,8 @@ int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last
 		       << " | venues | hstinfo [dir] | codecbench | l1bench | v2rt | v2audit"
 		       << " | l1wire | subm1bench | s1rec | s1derive | winpolicy | scratchbench"
 		       << " | indcache | orderroute | viewbound | mergereceipt"
-		       << " | merge [dir] [--sym id] [--offset secs]\n";
+		       << " | merge [dir] [--sym id] [--offset secs]"
+		       << " | dl [--sym SYM1,SYM2]\n";
 		return 1;
 	}
 	String v = DiagUpper(tokens[0]);
@@ -1308,6 +1309,31 @@ int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last
 		}
 		HistoricalDataImport hdi;
 		hdi.MergeServerHistory(ResolveHstDir(dir), msym, forced_off);
+		return 0;
+	}
+
+	// histdata.com M1 zip refresh -- the same HistDataDownloader::DownloadAll
+	// the GUI/boot path reaches via "-internetdata 1 [-dlsymbol SYMS]". Boots
+	// lazily like dump/stats/merge: the no-filter fallback reads the broker
+	// universe out of System::GetAllowedSymbols(). Optional trailing
+	// "--sym A,B,C" mirrors -dlsymbol. Resume-safe (existing zips skip), so
+	// re-runs only hit the network for missing symbol-years. cwd matters:
+	// zips land in <cwd>\data\<SYM>\ -- run from Overlook\bin like every
+	// other data verb. Completion: per-zip "-> saved N bytes" lines on Cout.
+	if (v == "DL" || v == "INTERNETDATA") {
+		String err;
+		if (!BE_EnsureSystem(err).IsEmpty()) {
+			Cout() << "DL FAIL: System init: " << err << "\n";
+			return 1;
+		}
+		HistDataDownloader dl;
+		for (int i = 0; i < rest.GetCount(); i++) {
+			if ((rest[i] == "--sym" || rest[i] == "-dlsymbol") && i + 1 < rest.GetCount()) {
+				dl.SetFilter(rest[i+1]);
+				i++;
+			}
+		}
+		dl.DownloadAll();
 		return 0;
 	}
 

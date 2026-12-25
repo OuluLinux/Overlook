@@ -3325,7 +3325,12 @@ bool FetchPage(const String& url, String& out_html) {
 	h.RequestTimeout(60000);
 	out_html = h.Execute();
 	if (!h.IsSuccess()) {
-		LOG("HistData: page fetch failed " << url << " : " << h.GetErrorDesc());
+		// Cout, not LOG: LOG is compiled out of release builds and the dl
+		// verb must surface transport failures to the operator directly.
+		Cout() << "HistData: page fetch failed " << url
+		       << " status=" << h.GetStatusCode()
+		       << " bytes=" << out_html.GetCount()
+		       << " err=" << h.GetErrorDesc() << "\n";
 		return false;
 	}
 	return true;

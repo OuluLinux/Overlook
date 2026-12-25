@@ -1,8 +1,9 @@
 uses
 	OverlookCore,
-	Core/Ext;
+	Core/Ext,
+	Core/SSL;
 
-description "Standalone console client -- CONSOLE_APP_MAIN entry, no CtrlLib recursion. Drives the SAME BatchEngine data paths as the GUI app (one-shot verbs + -i ReplSession REPL). Build target: src\OverlookCli.";
+description "Standalone console client -- CONSOLE_APP_MAIN entry, no CtrlLib recursion. Drives the SAME BatchEngine data paths as the GUI app (one-shot verbs + -i ReplSession REPL). Build target: src\OverlookCli. Core/SSL enables https for the dl verb (histdata.com): without it every HttpRequest to an https URL dies at 'StartSSL: Missing SSL support'; links vcpkg static libcrypto/libssl, no runtime DLLs.";
 
 file
 	Main.cpp;

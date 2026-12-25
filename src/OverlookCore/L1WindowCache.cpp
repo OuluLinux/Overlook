@@ -67,6 +67,11 @@ bool L1WindowCache::Acquire(const L1Key& key, Vector<int64>& out_rows) {
 		lock.Leave();
 		return false;                       // corrupt/framing failure surfaces loudly
 	}
+	// Registry bootstrap before lookup -- same discipline as CacheV2's
+	// DecodeBlobAt: a reader-only process reaches Acquire without ever having
+	// instantiated a writer-side factory, so the built-in schemes must be
+	// registered here or every fetched blob is refused as "not compiled in".
+	EnsureBuiltinCodecRegistrations();
 	ColumnCodec* codec = CodecRegistry::ByTag(tag);
 	if (!codec) {
 		lock.Leave();

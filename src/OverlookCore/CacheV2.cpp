@@ -86,6 +86,11 @@ bool DecodeBlobAt(const String& value_file, const V2IdxEntry& e, int64 scale,
 		return false;
 	if (count != e.rows || count <= 0)
 		return false;                            // index/blob disagreement: refuse
+	// Registry bootstrap BEFORE lookup: this process may never have run a
+	// writer factory (reader-only session reading an externally -imported
+	// store), and ByTag on an empty registry would refuse a perfectly valid
+	// blob -- the exact GraphDump failure mode fixed 2026-12-25.
+	EnsureBuiltinCodecRegistrations();
 	ColumnCodec* codec = CodecRegistry::ByTag(tag);
 	if (!codec)
 		return false;                            // scheme not compiled in: named refusal

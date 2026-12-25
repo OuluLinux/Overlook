@@ -480,4 +480,13 @@ ColumnCodec* CreateHuffmanDeltaCodec() {
 	return &instance;
 }
 
+// See CodecSPI.h declaration: instantiating both factories guarantees every
+// compiled-in scheme is present in the registry even in reader-only processes.
+// Idempotent by construction (function-static instances + same-instance
+// re-registration no-op in Register), so call it freely at decode seams.
+void EnsureBuiltinCodecRegistrations() {
+	CreateBitmapVarintCodec();
+	CreateHuffmanDeltaCodec();
+}
+
 } // namespace Overlook

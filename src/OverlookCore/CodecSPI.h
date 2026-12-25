@@ -194,6 +194,19 @@ enum {
 	CODEC_TAG_HUFFMANDELTA = 2,   // D4b
 };
 
+// Bootstrap every compiled-in scheme into the registry. Registration is done
+// exclusively by the Create*Codec() factories below -- a PROCESS THAT ONLY
+// READS stores would otherwise never instantiate a factory, leaving s_entries
+// empty while blobs on disk carry live tags (hit 2026-12-25: GraphDump reading
+// a previously -imported corecache refused every page-in with ByTag(1)==null;
+// the reader-pass discipline documented in HistoricalData.cpp SeedSubm1Run is
+// too easy to forget at each new call site). Factories hand out permanent
+// function-static instances and re-registration of the SAME instance is a
+// silent no-op, so this helper is safe to call anywhere, any number of times.
+// Every registry-driven decode seam (CacheV2 DecodeBlobAt, L1WindowCache
+// Acquire) must call it BEFORE its ByTag lookup.
+void EnsureBuiltinCodecRegistrations();
+
 // ---- Scheme 1 (task #19): bitmap + varint deltas off a block anchor --------
 // Per-block "changed?" bitmap, 1 bit/row LSB-first packed; unchanged rows emit
 // NO payload bytes (zero-collapse, D4 keyword). Body layout after shared header:

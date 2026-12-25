@@ -2524,15 +2524,28 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 	int seed_template_id = -1;
 	int g_seed_off = kSeedNoOffset;
 	bool seed_off_measured = false;
-	// Explicit-offset override (see HistoricalData.h): the terminal clock
-	// offset is a server-wide property, so a caller-supplied value stands in
-	// for the one-time template price probe -- which can never agree for
-	// cross-family candidates and would otherwise disable seeding run-wide.
+	// Seed epoch offset resolution order (see HistoricalData.h): explicit
+	// argument > "merge_seed_offset" in tmp\overlook.ini > measured probe.
+	// The terminal clock offset is a server-wide property, so a standing value
+	// stands in for the one-time template price probe -- which can never agree
+	// for cross-family candidates and would otherwise disable seeding run-wide.
+	if (forced_off_s == 2147483647) {
+		FileIn ini(GetOverlookFile("overlook.ini"));
+		if (ini.IsOpen()) {
+			while (!ini.IsEof()) {
+				Vector<String> kv = Split(ini.GetLine(), '=');
+				if (kv.GetCount() == 2 && kv[0] == "merge_seed_offset") {
+					forced_off_s = ScanInt(kv[1]);
+					break;
+				}
+			}
+		}
+	}
 	if (forced_off_s != 2147483647) {
 		g_seed_off = forced_off_s;
 		seed_off_measured = true;
-		ReportLn("MERGE: FORCED seed epoch offset " + IntStr(forced_off_s)
-		         + "s supplied -- ProbeSeedOffset bypassed");
+		ReportLn("MERGE: seed epoch offset " + IntStr(forced_off_s)
+		         + "s supplied (arg/ini) -- ProbeSeedOffset bypassed");
 	}
 	const int64 EPOCH1970 = Time(1970, 1, 1).Get();
 

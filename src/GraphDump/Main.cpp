@@ -8,11 +8,14 @@
 // log line per draw primitive so object rendering can be verified numerically.
 //
 // Usage:
-//   GraphDump SYM,TF,OUT.png [--log LOG.txt] [--size WxH] [--demo]
+//   GraphDump SYM,TF,OUT.png [--log LOG.txt] [--stats STATS.txt] [--size WxH] [--demo]
 //
 //   SYM, TF     broker symbol or numeric id; timeframe name (M1/M5/H1...) or id
 //   OUT.png     image output (PNGEncoder)
 //   --log F     verbose draw-command trace (one line per primitive)
+//   --stats F   machine-readable paint census (Seppo 2026-12-25: "the cmd should
+//               be exportable with cli params" -- counts/colors/bboxes/
+//               out-of-pane anomalies/text inventory, computed during painting)
 //   --size WxH  virtual pane size (default 1920x1080, matches the old -diag)
 //   --demo      seed demo_fibo/demo_trend objects via the ChartObjects facade
 //               before rendering (proves facade -> store -> paint end-to-end;
@@ -53,6 +56,35 @@ class TraceDraw : public SImageDraw {
 	FileOut* out = NULL;
 	int n_ops = 0, n_rect = 0, n_line = 0, n_text = 0, n_shape = 0;
 
+	// ---- --stats accumulators (Seppo 2026-12-25: the command list must be
+	// EXPORTABLE with cli params -- stats ride the same paint pass so no
+	// post-processing tool is needed). Counts ALWAYS advance, --log or not.
+	int wx = 0, wy = 0;                      // pane size copy for OOB tests
+	int rx_lo = INT_MAX, ry_lo = INT_MAX, rx_hi = INT_MIN, ry_hi = INT_MIN;  // rect bbox
+	int lx_lo = INT_MAX, ly_lo = INT_MAX, lx_hi = INT_MIN, ly_hi = INT_MIN;  // line bbox
+	int tx_lo = INT_MAX, ty_lo = INT_MAX, tx_hi = INT_MIN, ty_hi = INT_MIN;  // text bbox
+	int n_oop = 0;                           // out-of-pane primitives (anomalies)
+	// Color histogram as PARALLEL vectors: this fork's Index<> template does not
+	// take <key,value> pairs and Map<> does not exist at all (verified API gaps);
+	// dozens of distinct rgbs make the linear scan irrelevant.
+	Vector<String> col_keys;
+	Vector<int>    col_vals;
+	Vector<String> text_list;                // every TEXT op (capped), for label audits
+	Vector<String> oop_samples;              // first OOB ops verbatim (capped)
+
+	void BumpColor(const String& key) {
+		for (int i = 0; i < col_keys.GetCount(); i++) {
+			if (col_keys[i] == key) {
+				col_vals[i]++;
+				return;
+			}
+		}
+		col_keys.Add(key);
+		col_vals.Add(1);
+	}
+
+	enum { kTextCap = 600, kOopCap = 40 };
+
 	void End() {
 		if (out && out->IsOpen())
 			out->PutEol();
@@ -66,53 +98,129 @@ class TraceDraw : public SImageDraw {
 	static String Rgb(Color c) {
 		return "(" + AsString(c.GetR()) + "," + AsString(c.GetG()) + "," + AsString(c.GetB()) + ")";
 	}
+	// Out-of-pane test: any corner/endpoint beyond the virtual window is
+	// worth flagging -- candle bodies stay inside, so hits here are chrome
+	// markers, clamping bugs or genuinely stray geometry.
+	static String OobFlags(bool left, bool top, bool right, bool bot) {
+		String f;
+		if (left)  f += "L";
+		if (top)   f += "T";
+		if (right) f += "R";
+		if (bot)   f += "B";
+		return f;
+	}
+	void NoteOop(const String& line) {
+		n_oop++;
+		if (oop_samples.GetCount() < kOopCap)
+			oop_samples.Add(line);
+	}
 
 public:
-	TraceDraw(Size sz, FileOut* o) : SImageDraw(sz), out(o) {}
+	TraceDraw(Size sz, FileOut* o) : SImageDraw(sz), out(o) {
+		wx = sz.cx; wy = sz.cy;
+	}
 
 	int Ops() const {return n_ops;}
+	int OobTotal() const {return n_oop;}
 	String Census() const {
 		return Format("ops=%d rect=%d line=%d text=%d shape=%d",
 		              n_ops, n_rect, n_line, n_text, n_shape);
 	}
 
+	// Log-line discipline (hit 2026-12-25): numbers go through String streaming
+	// FIRST, FileOut receives a finished String -- never raw FileOut<<numeric
+	// (binary writes), never one multi-conversion Format() carrying every field
+	// (a %d slot printed EMPTY mid-stream once, breaking machine parsing of an
+	// otherwise perfect trace line: '#N LINE x1=.. y1=.. x2=.. y2=<empty> ..').
+	// Per-field concatenation keeps every line parseable whatever one value does.
 	virtual void DrawRectOp(int x, int y, int cx, int cy, Color color) override {
+		String rgb = Rgb(color);
+		String s;
+		s << "#" << (++n_ops) << " RECT x=" << x << " y=" << y
+		  << " w=" << cx << " h=" << cy << " rgb=" << rgb;
 		if (out && out->IsOpen())
-			*out << Format("#%d RECT x=%d y=%d w=%d h=%d rgb=%s",
-			               ++n_ops, x, y, cx, cy, ~Rgb(color));
+			*out << s;
+		BumpColor(rgb);
+		if (x < rx_lo) rx_lo = x;
+		if (y < ry_lo) ry_lo = y;
+		if (x + cx > rx_hi) rx_hi = x + cx;
+		if (y + cy > ry_hi) ry_hi = y + cy;
+		bool lft = x < 0, tp = y < 0, rt = x + cx > wx, bt = y + cy > wy;
+		if (lft || tp || rt || bt)
+			NoteOop(s + " oob=" + OobFlags(lft, tp, rt, bt));
 		End();
 		SImageDraw::DrawRectOp(x, y, cx, cy, color);
 		n_rect++;
 	}
 	virtual void DrawLineOp(int x1, int y1, int x2, int y2, int width, Color color) override {
+		String rgb = Rgb(color);
+		String s;
+		s << "#" << (++n_ops) << " LINE x1=" << x1 << " y1=" << y1
+		  << " x2=" << x2 << " y2=" << y2 << " width=" << width << " rgb=" << rgb;
 		if (out && out->IsOpen())
-			*out << Format("#%d LINE x1=%d y1=%d x2=%d y2=%d width=%d rgb=%s",
-			               ++n_ops, x1, y1, x2, y2, width, ~Rgb(color));
+			*out << s;
+		BumpColor(rgb);
+		if (x1 < lx_lo) lx_lo = x1;  if (x2 < lx_lo) lx_lo = x2;
+		if (y1 < ly_lo) ly_lo = y1;  if (y2 < ly_lo) ly_lo = y2;
+		if (x1 > lx_hi) lx_hi = x1;  if (x2 > lx_hi) lx_hi = x2;
+		if (y1 > ly_hi) ly_hi = y1;  if (y2 > ly_hi) ly_hi = y2;
+		bool lft = x1 < 0 || x2 < 0, tp = y1 < 0 || y2 < 0;
+		bool rt = x1 > wx || x2 > wx, bt = y1 > wy || y2 > wy;
+		if (lft || tp || rt || bt)
+			NoteOop(s + " oob=" + OobFlags(lft, tp, rt, bt));
 		End();
 		SImageDraw::DrawLineOp(x1, y1, x2, y2, width, color);
 		n_line++;
 	}
 	virtual void DrawTextOp(int x, int y, int angle, const wchar* text, Font font,
 	                        Color ink, int n, const int* dx) override {
+		String rgb = Rgb(ink);
+		String s;
+		s << "#" << (++n_ops) << " TEXT x=" << x << " y=" << y
+		  << " angle=" << angle << " ink=" << rgb << " len=" << n
+		  << " text=\"" << Ascii(text) << "\"";
 		if (out && out->IsOpen())
-			*out << Format("#%d TEXT x=%d y=%d angle=%d ink=%s len=%d text=\"%s\"",
-			               ++n_ops, x, y, angle, ~Rgb(ink), n, ~Ascii(text));
+			*out << s;
+		BumpColor(rgb);
+		if (x < tx_lo) tx_lo = x;
+		if (y < ty_lo) ty_lo = y;
+		if (x > tx_hi) tx_hi = x;
+		if (y > ty_hi) ty_hi = y;
+		if (text_list.GetCount() < kTextCap)
+			text_list.Add(AsString(x) + "," + AsString(y) + "  " + Ascii(text));
+		bool lft = x < 0, tp = y < 0, rt = x > wx, bt = y > wy;
+		if (lft || tp || rt || bt)
+			NoteOop(s + " oob=" + OobFlags(lft, tp, rt, bt));
 		End();
 		SImageDraw::DrawTextOp(x, y, angle, text, font, ink, n, dx);
 		n_text++;
 	}
 	virtual void DrawEllipseOp(const Rect& r, Color color, int pen, Color pencolor) override {
+		String rgb = Rgb(color);
+		String s;
+		s << "#" << (++n_ops) << " ELLIPSE rect=" << r.left << "," << r.top << ","
+		  << r.right << "," << r.bottom << " pen=" << pen << " rgb=" << rgb;
 		if (out && out->IsOpen())
-			*out << Format("#%d ELLIPSE rect=%d,%d,%d,%d pen=%d rgb=%s",
-			               ++n_ops, r.left, r.top, r.right, r.bottom, pen, ~Rgb(color));
+			*out << s;
+		BumpColor(rgb);
+		bool lft = r.left < 0, tp = r.top < 0, rt = r.right > wx, bt = r.bottom > wy;
+		if (lft || tp || rt || bt)
+			NoteOop(s + " oob=" + OobFlags(lft, tp, rt, bt));
 		End();
 		SImageDraw::DrawEllipseOp(r, color, pen, pencolor);
 		n_shape++;
 	}
 	virtual void DrawArcOp(const Rect& rc, Point start, Point end, int width, Color color) override {
+		String rgb = Rgb(color);
+		String s;
+		s << "#" << (++n_ops) << " ARC rect=" << rc.left << "," << rc.top << ","
+		  << rc.right << "," << rc.bottom << " width=" << width << " rgb=" << rgb;
 		if (out && out->IsOpen())
-			*out << Format("#%d ARC rect=%d,%d,%d,%d width=%d rgb=%s",
-			               ++n_ops, rc.left, rc.top, rc.right, rc.bottom, width, ~Rgb(color));
+			*out << s;
+		BumpColor(rgb);
+		bool lft = rc.left < 0, tp = rc.top < 0, rt = rc.right > wx, bt = rc.bottom > wy;
+		if (lft || tp || rt || bt)
+			NoteOop(s + " oob=" + OobFlags(lft, tp, rt, bt));
 		End();
 		SImageDraw::DrawArcOp(rc, start, end, width, color);
 		n_shape++;
@@ -120,12 +228,18 @@ public:
 	virtual void DrawPolyPolylineOp(const Point* vertices, int vertex_count,
 	                                const int* counts, int count_count,
 	                                int width, Color color, Color doxor) override {
-		if (out && out->IsOpen()) {
-			int fx = vertex_count > 0 ? vertices[0].x : 0;
-			int lx = vertex_count > 0 ? vertices[vertex_count - 1].x : 0;
-			*out << Format("#%d POLYLINE verts=%d span=%d..%d width=%d rgb=%s",
-			               ++n_ops, vertex_count, fx, lx, width, ~Rgb(color));
-		}
+		String rgb = Rgb(color);
+		int fx = vertex_count > 0 ? vertices[0].x : 0;
+		int lx = vertex_count > 0 ? vertices[vertex_count - 1].x : 0;
+		String s;
+		s << "#" << (++n_ops) << " POLYLINE verts=" << vertex_count
+		  << " span=" << fx << ".." << lx << " width=" << width << " rgb=" << rgb;
+		if (out && out->IsOpen())
+			*out << s;
+		BumpColor(rgb);
+		bool lft = fx < 0 || lx < 0, rt = fx > wx || lx > wx;
+		if (lft || rt)
+			NoteOop(s + " oob=" + OobFlags(lft, false, rt, false));
 		End();
 		SImageDraw::DrawPolyPolylineOp(vertices, vertex_count, counts, count_count,
 		                               width, color, doxor);
@@ -136,14 +250,50 @@ public:
 	                                   const int* disjunct_polygon_counts, int dpcc,
 	                                   Color color, int width, Color outline,
 	                                   uint64 pattern, Color doxor) override {
+		String rgb = Rgb(color);
+		String s;
+		s << "#" << (++n_ops) << " POLYGON verts=" << vertex_count
+		  << " width=" << width << " rgb=" << rgb;
 		if (out && out->IsOpen())
-			*out << Format("#%d POLYGON verts=%d width=%d rgb=%s",
-			               ++n_ops, vertex_count, width, ~Rgb(color));
+			*out << s;
+		BumpColor(rgb);
 		End();
 		SImageDraw::DrawPolyPolyPolygonOp(vertices, vertex_count, subpolygon_counts, scc,
 		                                  disjunct_polygon_counts, dpcc, color, width,
 		                                  outline, pattern, doxor);
 		n_shape++;
+	}
+
+	// ---- stats export (--stats FILE): machine-readable census of the paint
+	// pass computed DURING rendering, so no post-processing tool is needed.
+	// Payload is built as Strings only (FileOut receives Strings: text-safe).
+	bool WriteStats(const String& path, const String& spec) {
+		FileOut fo(path);
+		if (!fo.IsOpen())
+			return false;
+		String s;
+		s << "# GraphDump stats " << spec << "\n";
+		s << "pane " << wx << "x" << wy << "\n";
+		s << "census ops=" << n_ops << " rect=" << n_rect << " line=" << n_line
+		  << " text=" << n_text << " shape=" << n_shape << "\n";
+		for (int i = 0; i < col_keys.GetCount(); i++)
+			s << "color " << col_keys[i] << " count=" << col_vals[i] << "\n";
+		if (n_rect)
+			s << "rect_bbox x=" << rx_lo << ".." << rx_hi << " y=" << ry_lo << ".." << ry_hi << "\n";
+		if (n_line)
+			s << "line_bbox x=" << lx_lo << ".." << lx_hi << " y=" << ly_lo << ".." << ly_hi << "\n";
+		if (n_text)
+			s << "text_bbox x=" << tx_lo << ".." << tx_hi << " y=" << ty_lo << ".." << ty_hi << "\n";
+		s << "out_of_pane total=" << n_oop
+		   << (n_oop > (int)oop_samples.GetCount() ? " (samples below)" : "") << "\n";
+		for (int i = 0; i < oop_samples.GetCount(); i++)
+			s << "oob " << oop_samples[i] << "\n";
+		s << "texts (" << text_list.GetCount() << ")\n";
+		for (int i = 0; i < text_list.GetCount(); i++)
+			s << "text " << text_list[i] << "\n";
+		fo << s;
+		fo.Close();
+		return true;
 	}
 };
 
@@ -190,10 +340,13 @@ static void SeedDemoObjects(Core& top, int sym, int tf, int period) {
 }
 
 static void PrintUsage() {
-	Cout() << "usage: GraphDump SYM,TF,OUT.png [--log LOG.txt] [--size WxH] [--demo]\n"
+	Cout() << "usage: GraphDump SYM,TF,OUT.png [--log LOG.txt] [--stats STATS.txt]"
+	          " [--size WxH] [--demo]\n"
 	       << "  SYM,TF   symbol + timeframe (names or ids)\n"
 	       << "  OUT.png  PNG output path\n"
-	       << "  --log    verbose draw-command trace file\n"
+	       << "  --log    verbose draw-command trace file (one line per primitive)\n"
+	       << "  --stats  machine-readable paint census: counts, colors, bboxes,\n"
+	       << "          out-of-pane anomaly samples, full text inventory\n"
 	       << "  --demo   seed demo_fibo/demo_trend via the facade first\n";
 }
 
@@ -201,12 +354,13 @@ CONSOLE_APP_MAIN {
 	SetIniFile(GetOverlookFile("overlook.ini"));
 
 	const Vector<String>& argv = CommandLine();   // fork: bind by ref (copy ctor deleted)
-	String spec, log_path;
+	String spec, log_path, stats_path;
 	Size win(1920, 1080);
 	bool demo = false;
 	for (int i = 0; i < argv.GetCount(); i++) {
 		const String& t = argv[i];
 		if (t == "--log" && i + 1 < argv.GetCount()) { log_path = argv[++i]; continue; }
+		if (t == "--stats" && i + 1 < argv.GetCount()) { stats_path = argv[++i]; continue; }
 		if (t.StartsWith("--size=")) {
 			String wh = t.Mid(7);
 			int x = wh.Find('x');
@@ -308,6 +462,20 @@ CONSOLE_APP_MAIN {
 	}
 	String trace_tail = log_path.IsEmpty() ? String() : String(" -> ") + log_path;
 	Cout() << "trace " << td.Census() << trace_tail << "\n";
+
+	// Stats export (--stats): census + colors + bboxes + out-of-pane anomalies,
+	// computed during the paint pass. Report where it landed and how many ops
+	// escaped the pane so anomalous renders are visible without opening files.
+	// NOTE: never re-probe the written path with FileOut -- opening an existing
+	// file write-mode TRUNCATES it (hit 2026-12-25: the first build's stats came
+	// out 0 bytes because the "check" wiped them right after writing).
+	if (!stats_path.IsEmpty()) {
+		if (td.WriteStats(stats_path, parts[0] + "," + parts[1]))
+			Cout() << "stats written (" << IntStr(td.Ops()) << " ops, "
+			       << IntStr(td.OobTotal()) << " out-of-pane)\n";
+		else
+			Cerr() << "cannot open stats file: " << stats_path << "\n";
+	}
 
 	// Object census: what the shared store contributed to this render.
 	ObjStore& st = chart.GetObjects();

@@ -1,0 +1,11 @@
+uses
+	OverlookGraph,
+	Draw;
+
+description "Headless graph dump tool: renders the real GraphCtrl paint path to a PNG image plus a verbose draw-command log. CONSOLE entry, no GUI methods.";
+
+file
+	Main.cpp;
+
+mainconfig
+	"" = "";

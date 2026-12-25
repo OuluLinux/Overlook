@@ -130,15 +130,18 @@ void GraphCtrl::GetDataRange(Core& cont, int buffer, bool thin_mask) {
 	// center. Margin is applied once, proportionally, in Paint().
 }
 
-void GraphCtrl::Paint(Draw& draw) {
-	if (src.IsEmpty()) {draw.DrawRect(GetSize(), chart ? chart->theme.background : White()); return;}
-	
-	
+// Headless-dump split (2026-12-25): RenderTo pushes EVERY primitive straight
+// into the given surface -- hand it a logging/proxy device and each draw
+// command becomes visible/traceable. Paint keeps the window behaviour: build
+// an offscreen ImageDraw, render into it, blit once.
+void GraphCtrl::RenderTo(Draw& w) {
+	if (src.IsEmpty()) {w.DrawRect(GetSize(), chart ? chart->theme.background : White()); return;}
+
+
 	System& sys = GetSystem();
-	
+
 	Size sz(GetSize());
-	ImageDraw w(sz);
-	
+
 	w.DrawRect(sz, chart->GetBackground());
 	
 	
@@ -163,16 +166,12 @@ void GraphCtrl::Paint(Draw& draw) {
 	count = real_screen_count - right_offset;
     latest_screen_count = count;
     
-    if (!src[0]) {
-		draw.DrawImage(0,0,w);
-		return;
-	}
+    if (!src[0]) return;
     
     int sym = src[0]->GetSymbol();
     int tf = src[0]->GetTf();
     if (sym == -1 || tf == -1) {
-        LOG("GraphCtrl::Paint invalid tf");
-        draw.DrawImage(0,0,w);
+        LOG("GraphCtrl::RenderTo invalid tf");
         return;
     }
     
@@ -189,7 +188,7 @@ void GraphCtrl::Paint(Draw& draw) {
     lo = DBL_MAX;
     for(int i = 0; i < src.GetCount(); i++) {
 		Core* cont_ = dynamic_cast<Core*>(&*src[i]);
-		if (!cont_) {draw.DrawImage(0,0,w); return;} // just bail out
+		if (!cont_) return; // just bail out
 		
 		Core& cont = *cont_;
 		// cont.Refresh();
@@ -295,10 +294,13 @@ void GraphCtrl::Paint(Draw& draw) {
 	        }
         }
     }
-    
-    
-    
-    draw.DrawImage(0,0,w);
+}
+
+void GraphCtrl::Paint(Draw& draw) {
+	Size sz(GetSize());
+	ImageDraw w(sz);
+	RenderTo(w);
+	draw.DrawImage(0, 0, w);
 }
 
 void GraphCtrl::DrawGrid(Draw& W, bool draw_vert_grid) {

@@ -133,6 +133,9 @@ public:
     GraphCtrl();
     
     void PaintCandlesticks(Draw& W, Core& values);
+	// Headless-dump seam (2026-12-25): render every primitive straight into
+	// the given surface; Paint() = offscreen ImageDraw + RenderTo + one blit.
+	void RenderTo(Draw& w);
 	void PostRefresh() {PostCallback(THISBACK(GraphCtrlRefresh));}
 	void GraphCtrlRefresh() {Refresh();}
 	void AddSource(Ptr<CoreIO> new_src) {

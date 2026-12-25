@@ -160,6 +160,7 @@ int64 ObjectsTimeAtBarsFromLatest(int bfl, int period_sec) {
 namespace ChartObjects {
 
 Callback WhenObjectsChanged;
+Callback3<int, int, const ChartObject&> WhenRequestObjectProps;
 
 String ObjectTypeName(int type) {
 	switch (type) {

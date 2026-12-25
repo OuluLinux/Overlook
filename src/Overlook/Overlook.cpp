@@ -41,6 +41,11 @@ Overlook::Overlook() : watch(this) {
 	// raw lambdas do not implicitly convert to this fork's CallbackN.
 	ChartObjects::WhenObjectsChanged = THISBACK(RepaintVisibleChart);
 
+	// Package-split seam (2026-12-25): GraphCtrl (middle layer) cannot see the
+	// GUI Dialogs -- the right-click Properties action routes through this
+	// callback so headless graph contexts stay dialog-free.
+	ChartObjects::WhenRequestObjectProps = THISBACK(MenuChartObjectProps);
+
 	watch.WhenOpenChart = THISBACK(OpenChartBars);
 	
 	NewOrderWindow::WhenOrdersChanged = THISBACK(Data);
@@ -617,6 +622,15 @@ void Overlook::RepaintVisibleChart() {
 	// G5a facade callback target: repaint whatever chart window is visible.
 	Chart* c = cman.GetVisibleChart();
 	if (c) c->PostRefresh();
+}
+
+void Overlook::MenuChartObjectProps(int sym, int tf, const ChartObject& co) {
+	// Seam target for the middle-layer object right-click menu: opens the GUI
+	// properties dialog, then repaints (the dialog's facade edits already
+	// fired WhenObjectsChanged; this covers the rename-refresh edge).
+	ChartObjectPropsWindow dlg(sym, tf, co);
+	dlg.Run();
+	RepaintVisibleChart();
 }
 
 void Overlook::InsertChartObject(int type) {

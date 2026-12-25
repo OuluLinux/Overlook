@@ -5,6 +5,10 @@
 using namespace Upp;
 
 #include <plugin/libmt/libmt.h>
+// Graph-stack types referenced below (ChartTheme slots, ChartObject props
+// dialog) live in the middle-layer package since 2026-12-25.
+#include <OverlookGraph/ChartTheme.h>
+#include <OverlookGraph/ChartObjects.h>
 
 
 namespace Overlook {

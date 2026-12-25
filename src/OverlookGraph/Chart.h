@@ -1,6 +1,13 @@
 #ifndef _Overlook_Chart_h_
 #define _Overlook_Chart_h_
 
+// Self-contained middle-layer header (package split 2026-12-25): toolkit +
+// data includes spelled out because Overlook.h no longer backs this file.
+#include <CtrlLib/CtrlLib.h>
+#include <SubWindowCtrl/SubWindowCtrl.h>
+#include <OverlookCore/Common.h>    // CacheBudget, GetOverlookFile
+#include <OverlookCore/Core.h>      // Ptr<CoreItem>, FactoryDeclaration
+
 #include "ChartTheme.h"
 #include "ChartObjects.h"   // G5a: shared ObjStore replaces the dormant per-window Array
 
@@ -8,6 +15,7 @@ namespace Overlook {
 
 class ChartManager;
 class Core;
+class DataBridge;
 
 class Chart : public SubWindowCtrl {
 

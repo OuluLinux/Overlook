@@ -1,4 +1,15 @@
-#include "Overlook.h"
+// Middle-layer package (OverlookGraph): see GraphCtrl.cpp header note -- no
+// app-level includes; widget toolkit + data pkg only.
+#include <CtrlLib/CtrlLib.h>
+#include <SubWindowCtrl/SubWindowCtrl.h>
+#include <OverlookCore/Common.h>
+#include <OverlookCore/System.h>
+#include <OverlookCore/Core.h>
+#include <OverlookCore/DataBridge.h>
+#include "ChartTheme.h"
+#include "ChartObjects.h"
+#include "Chart.h"
+#include "GraphCtrl.h"
 
 namespace Overlook {
 

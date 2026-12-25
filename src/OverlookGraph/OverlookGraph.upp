@@ -1,0 +1,15 @@
+uses
+	OverlookCore,
+	CtrlLib,
+	SubWindowCtrl;
+
+description "Middle-layer graph stack split out of the Overlook GUI pkg 2026-12-25";
+
+file
+	ChartTheme.h,
+	ChartObjects.h,
+	GraphCtrl.h,
+	Chart.h,
+	Chart.cpp,
+	ChartObjects.cpp,
+	GraphCtrl.cpp;

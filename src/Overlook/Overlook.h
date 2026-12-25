@@ -30,8 +30,10 @@ using namespace Upp;
 #include <OverlookCore/CoreList.h>
 #include <OverlookCore/Indicators.h>
 #include "AriaScraper.h"
-#include "GraphCtrl.h"
-#include "Chart.h"
+// Graph stack lives in the middle-layer package since 2026-12-25 (headless
+// dump split -- see src/OverlookGraph/OverlookGraph.upp description).
+#include <OverlookGraph/GraphCtrl.h>
+#include <OverlookGraph/Chart.h>
 #include "Dialogs.h"
 #include "MarketWatch.h"
 #include "Navigator.h"
@@ -173,6 +175,7 @@ public:
 	void GlobalVariables();
 	void InsertChartObject(int type);   // G5a: Insert-menu object creation at cursor
 	void RepaintVisibleChart();         // G5a: facade WhenObjectsChanged target
+	void MenuChartObjectProps(int sym, int tf, const ChartObject& co);  // seam: middle-layer props request -> GUI dialog
 	void Options();
 	void TileWindow();
 	void TileWindowVert();

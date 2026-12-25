@@ -1,6 +1,10 @@
 #ifndef _Overlook_GraphCtrl_h_
 #define _Overlook_GraphCtrl_h_
 
+// Self-contained middle-layer header (package split 2026-12-25).
+#include <CtrlLib/CtrlLib.h>
+#include <OverlookCore/Core.h>      // Ptr<CoreIO> sources
+
 #include "ChartObjects.h"   // G5b: ObjStore/ObjAnchor types for interaction state
 
 namespace Overlook {

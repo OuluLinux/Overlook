@@ -1,4 +1,16 @@
-#include "Overlook.h"
+// Middle-layer package (OverlookGraph): NO app-level headers here. This file
+// must compile without Overlook.h / Dialogs.h so console tools can link the
+// exact same paint path (Seppo 2026-12-25: headless graph dump proves the
+// factoring). GUI-only concerns (object properties dialog) arrive via seams.
+#include <CtrlLib/CtrlLib.h>
+#include <OverlookCore/Common.h>
+#include <OverlookCore/System.h>
+#include <OverlookCore/Core.h>
+#include <OverlookCore/DataBridge.h>
+#include "ChartTheme.h"
+#include "ChartObjects.h"
+#include "GraphCtrl.h"
+#include "Chart.h"   // chart-> member access needs the complete type (was via Overlook.h pre-split)
 
 namespace Overlook {
 
@@ -1137,9 +1149,13 @@ void GraphCtrl::MenuObjectProps() {
 	ObjStore& st = chart->GetObjects();
 	int i = st.Find(obj_sel_name);
 	if (i < 0) return;
-	ChartObjectPropsWindow dlg(chart->GetSymbol(), chart->GetTf(), st[i]);
-	dlg.Run();
-	chart->Refresh();
+	// Seam (package split): the properties DIALOG lives in the GUI app layer;
+	// this middle-layer paint path only knows the callback. Unwired = headless
+	// graph contexts (console dump tools) -- log and no-op there.
+	if (ChartObjects::WhenRequestObjectProps)
+		ChartObjects::WhenRequestObjectProps(chart->GetSymbol(), chart->GetTf(), st[i]);
+	else
+		LOG("MenuObjectProps: no props-dialog handler wired (headless graph context?)");
 }
 
 void GraphCtrl::MenuObjectDelete() {

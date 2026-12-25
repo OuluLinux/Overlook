@@ -1,5 +1,6 @@
 uses
 	OverlookCore,
+	OverlookGraph,
 	CtrlLib,
 	plugin/libmt,
 	Painter,
@@ -36,13 +37,8 @@ file
 	MarketWatch.cpp,
 	Navigator.h,
 	Navigator.cpp,
-	ChartTheme.h,
-	ChartObjects.h,
-	Chart.h,
-	Chart.cpp,
-	ChartObjects.cpp,
-	GraphCtrl.h,
-	GraphCtrl.cpp,
+	// ChartTheme/ChartObjects/Chart/GraphCtrl moved to src/OverlookGraph
+	// 2026-12-25 (middle-layer split for headless graph dumping).
 	SimBroker.h,
 	SimBroker.cpp,
 	// Utils.h/.cpp (ValueChange) moved to OverlookCore 2026-12-24 -- the plain

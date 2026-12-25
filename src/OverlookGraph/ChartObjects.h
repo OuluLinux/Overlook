@@ -115,6 +115,14 @@ bool SetString(int sym, int tf, const String& name, Prop prop, const String& val
 // Callback IS CallbackN<> (zero-arg); Callback<void()> is NOT valid syntax here.
 extern Callback WhenObjectsChanged;
 
+// Seam for the per-object PROPERTIES dialog (package split 2026-12-25):
+// GraphCtrl (middle layer) must not include GUI Dialogs.h, so the right-click
+// Properties action routes through here -- the app layer registers a handler
+// taking (symbol, tf, object). Unwired = headless graph contexts: the menu
+// item logs and no-ops. Same fork rule as above: plain function or THISBACK
+// method; raw lambdas do not convert.
+extern Callback3<int, int, const ChartObject&> WhenRequestObjectProps;
+
 }
 
 }

@@ -27,6 +27,37 @@ using namespace Overlook;
 // Config ini definitions moved to the core pkg (src/OverlookCore/Config.cpp)
 // so console binaries link them without dragging this GUI TU along.
 
+// ---- -noaskdialogs automation gate (Seppo 2026-12-25) ------------------------
+// Unattended runs must never stall on a modal box waiting for an operator
+// click. Two dialog sources exist in a GUI session:
+//   a) Core's PanicMessageBox (Panic()/failed asserts). BazaarCore's
+//      patches/Core.patch gates it too, but umk's GUI-MT method was observed
+//      compiling a PRE-PATCH staged Core/Util.cpp even after a full clean of
+//      its intermediates, so the app re-asserts its own panic-box hook here
+//      instead of trusting that build path.
+//   b) the PromptOK(exc) catch-alls around the main window -- gated inline.
+// The panic hook is installed AFTER the loader scope on purpose: CtrlCore
+// installs Win32PanicMessageBox during first window creation (inside the
+// loader), which would otherwise overwrite an earlier installation. Asserts
+// raised while the loader itself boots can still dialog -- documented limit.
+static bool sNoAskDialogs = false;
+
+static void ScanNoAskDialogs() {
+	const Vector<String>& cl = CommandLine();
+	for (int i = 0; i < cl.GetCount(); i++)
+		if (cl[i] == "-noaskdialogs")
+			sNoAskDialogs = true;
+}
+
+static void OuluNoAskPanicBox(const char *title, const char *text) {
+	String s;
+	s += (title ? title : "");
+	s += ": ";
+	s += (text ? text : "");
+	Cerr() << s << "\n";
+	ReleaseLog("PANIC(nodialog): " + s);
+}
+
 
 
 
@@ -301,6 +332,8 @@ void StartOverlook() {
 	//GenerateNets();
 	WriteKeepalive();
 
+	ScanNoAskDialogs();   // automation gate flag -- read before ANY dialog source can fire
+
 	TestLockMacro();
 	SetIniFile(GetOverlookFile("overlook.ini"));
 
@@ -400,8 +433,13 @@ void StartOverlook() {
 		n.SetApp("Overlook");
 		#endif
 	}
-	
-	
+
+	// Loader scope done -> CtrlCore's own panic-box installer has run; now
+	// (re)place ours so Panic()/asserts honor -noaskdialogs for the whole
+	// main session. Unflagged runs keep the stock Win32PanicMessageBox box.
+	if (sNoAskDialogs)
+		InstallPanicMessageBox(&OuluNoAskPanicBox);
+
 	try {
 		::Overlook::Overlook& ol = GetOverlook();
 		ol.OpenMain();
@@ -409,16 +447,16 @@ void StartOverlook() {
 		ol.Deinit();
 	}
 	catch (::Overlook::UserExc e) {
-		PromptOK(e);
+		if (sNoAskDialogs) Cerr() << "user_exc(nodialog): " << e << "\n"; else PromptOK(e);
 	}
 	catch (Exc e) {
-		PromptOK(e);
+		if (sNoAskDialogs) Cerr() << "exc(nodialog): " << e << "\n"; else PromptOK(e);
 	}
 	catch (::Overlook::ConfExc e) {
-		PromptOK(e);
+		if (sNoAskDialogs) Cerr() << "conf_exc(nodialog): " << e << "\n"; else PromptOK(e);
 	}
 	catch (...) {
-		PromptOK("Unknown error");
+		if (sNoAskDialogs) Cerr() << "unknown_exc(nodialog)\n"; else PromptOK("Unknown error");
 	}
 	
 	GetSystem().Deinit();

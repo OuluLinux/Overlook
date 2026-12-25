@@ -45,10 +45,13 @@ struct S1Quote {
 
 // Fold output: one row per covered second, aligned t0..t1 inclusive.
 // Columns follow the class-B contract exactly:
-//   o=open first-quote ask, l/h=min/max of ALL asks seen (price vectors stay
-//   ask-side; spread carries the bid relationship), sprd=last positive
-//   ask-bid in the second (non-positive = bad tick, held out per issue-#2
-//   precedent), n=tick count. Empty seconds: payload zeroed, n=0.
+//   o=open first-quote BID, l/h=min/max of ALL bids seen -- SINGLE-SIDE fold,
+//   Seppo ruling 2026-12-25: bid chosen over ask because the imported corpus
+//   and server .hst candles are bid-based, so every layer shares one price
+//   basis (an ask-side fold sat ~spread/2 above everything else). Spread is
+//   stored separately: sprd=last positive ask-bid in the second (non-positive
+//   = bad tick, held out per issue-#2 precedent); ask = bid + sprd exactly
+//   when needed. n=tick count. Empty seconds: payload zeroed, n=0.
 struct S1BucketRow {
 	long long t;       // epoch second
 	double o, l, h, sprd, n;

@@ -24,6 +24,10 @@ namespace Overlook {
 //   buf 0 = open          buf 3 = spread (primary venue ask-bid -- spread
 //   buf 1 = low              lives OUTSIDE price vectors per §4; one store
 //   buf 2 = high           dir PER VENUE so identity is structural)
+//   Price columns are BID-side since 2026-12-25 (Seppo ruling): single-side
+//   fold matching the imported corpus / server .hst convention; spread slot
+//   reconstructs ask exactly (ask = bid + sprd). Pre-ruling stores written
+//   ask-side by the daemon were rewritten wholesale from the raw capture.
 //   buf 4 = time          epoch SECONDS, raw f64 forever (§3 metadata-not-
 //                         payload rule carries over verbatim; NO sidecar)
 //   buf 5 = tick_count    ticks folded into that second -- the thin-hour

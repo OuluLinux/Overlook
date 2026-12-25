@@ -43,17 +43,22 @@ bool FoldTickSourceFeed(const Vector<S1Quote>& quotes, Vector<S1BucketRow>& out,
 		if (idx >= out.GetCount())   // defensive; ordering above makes this unreachable
 			continue;
 		S1BucketRow& r = out[idx];
-		double ask = quotes[i].ask;
+		// BID-side fold (Seppo ruling 2026-12-25): OHLC takes ONE side only --
+		// bid, matching the imported corpus / server .hst candle convention so
+		// every layer shares one price basis; the spread rides in its own slot
+		// and reconstructs ask = bid + sprd exactly when needed. (The earlier
+		// ask-only fold shifted S1 up ~spread/2 vs every other layer.)
+		double bid = quotes[i].bid;
 		double sprd = quotes[i].ask - quotes[i].bid;
 		if (!r.has_data) {
-			r.o = ask;               // first-quote open (class-B close derives next-open)
-			r.l = ask;
-			r.h = ask;
+			r.o = bid;               // first-quote open (class-B close derives next-open)
+			r.l = bid;
+			r.h = bid;
 			r.has_data = true;
 		}
 		else {
-			if (ask < r.l) r.l = ask;
-			if (ask > r.h) r.h = ask;
+			if (bid < r.l) r.l = bid;
+			if (bid > r.h) r.h = bid;
 		}
 		if (sprd > 0.0)              // non-positive spreads are bad ticks (issue-#2 rule)
 			r.sprd = sprd;

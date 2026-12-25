@@ -154,7 +154,11 @@ void Chart::Init(int symbol, const FactoryDeclaration& decl, int tf) {
 	this->decl = decl;
 	this->symbol = symbol;
 	this->tf = tf;
-	
+
+	// G5a: bind the chart to its shared object store (created+loaded on first
+	// use; every window showing this sym+tf renders the same objects).
+	obj_store = &GetObjStore(symbol, tf);
+
 	Title("Loading...");
 	PostCallback(THISBACK(Data));
 	

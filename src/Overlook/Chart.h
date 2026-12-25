@@ -2,6 +2,7 @@
 #define _Overlook_Chart_h_
 
 #include "ChartTheme.h"
+#include "ChartObjects.h"   // G5a: shared ObjStore replaces the dormant per-window Array
 
 namespace Overlook {
 
@@ -14,7 +15,11 @@ protected:
 	friend class Overlook;
 	friend class GraphCtrl;
 
-	Array<ChartObject> objects;
+	// G5a: object storage moved OUT of the window into a process-wide shared
+	// store keyed by symbol+tf (Seppo ruling 2026-12-25 -- shared ownership,
+	// not per-window layers). Raw pointer on purpose: stores live for the whole
+	// process (registry keeps them alive), same reasoning as held_cores.
+	ObjStore* obj_store = NULL;
 	Vector<Ptr<CoreItem> > work_queue;
 	// Runtime memory streaming: raw refs to the cores this chart currently
 	// displays. Acquired with CacheBudget while shown (ineligible for eviction),
@@ -78,10 +83,13 @@ public:
 	virtual void Data();
 	virtual String GetTitle();
 	
-	ChartObject& AddObject() {return objects.Add();}
-	ChartObject& GetObject(int i) {return objects[i];}
-	int GetObjectCount() const {return objects.GetCount();}
-	void DeleteObject(int i) {objects.Remove(i);}
+	// G5a: shared per-symbol+tf object store. Lazy attach covers headless
+	// -diag charts constructed without Init(). GUI-thread-only callers by
+	// design (windows and their paints live on the same thread).
+	ObjStore& GetObjects() {
+		if (!obj_store) obj_store = &GetObjStore(symbol, tf);
+		return *obj_store;
+	}
 	// TEMP(diag): set identity without spawning refresh threads (headless -diag mode)
 	void DiagSetSymbolTf(int s, int t) {symbol = s; tf = t;}
 	

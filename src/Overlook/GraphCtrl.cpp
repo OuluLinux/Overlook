@@ -233,6 +233,7 @@ void GraphCtrl::Paint(Draw& draw) {
 		DataBridge* bardata = dynamic_cast<DataBridge*>(&cont);
 		if (bardata) {
 			bd_src = bardata;
+			obj_period_sec = Upp::max(1, cont.GetSecondPeriod());   // G5a anchor-time model input
 			PaintCandlesticks(w, cont);
 		} else {
 			if (graph_label.GetCount()) graph_label += ", ";
@@ -245,11 +246,15 @@ void GraphCtrl::Paint(Draw& draw) {
 			}
 		}
 		
-		if (id == 0 && i == 0) {
-		    for(int i = 0; i < chart->objects.GetCount(); i++) {
-				DrawObject(w, cont, chart->objects[i]);
-		    }
-	    }
+		// G5a: shared object layer -- main pane only (unchanged guard), now fed
+		// by the process-wide per-symbol+tf store instead of the dead per-window
+		// Array. Inner loop renamed k (the old code shadowed the src index i).
+		if (id == 0 && i == 0 && chart) {
+			ObjStore& st = chart->GetObjects();
+			for(int k = 0; k < st.GetCount(); k++) {
+				DrawObject(w, cont, st[k]);
+			}
+		}
 	}
 	
 	DrawLabels(w, *dynamic_cast<Core*>(&*src.Top()));
@@ -711,41 +716,199 @@ void GraphCtrl::DrawLines(Draw& d, Core& cont) {
 	}
 }
 
+// ---- G5a object paint (tier-1 geometry) --------------------------------------
+// Anchor->screen mapping runs through the SYNTHETIC bar-time model documented
+// in ChartObjects.h: col(t) = count + shift - 1 - bars_from_latest(t),
+// x = border + (col+0.5)*div -- the same window math the v1 pos-based renderer
+// used, fed by period arithmetic instead of raw history indices. The price axis
+// (hi/lo/diff/r) is untouched. Real per-bar timestamps will only change the
+// helpers' internals, not this layout.
+//
+// Fidelity notes (deliberate, G5a scope): style!=0 (dot/dash) persists but is
+// not yet rendered -- every line draws solid; mark glyphs are simple geometric
+// stand-ins pending a visual-spec pass against the live terminal; price labels
+// use a fixed-width bubble. Selection/handles land in G5b.
+
+static Color ObjColor(int packed, Color fallback) {
+	if (packed < 0) return fallback;   // unset -> theme default (ties into G2 theming)
+	return Color((packed >> 16) & 0xFF, (packed >> 8) & 0xFF, packed & 0xFF);
+}
+
+// Grow an endpoint away from (ax,ay) until outside the rect's neighbourhood --
+// bounded walk, no division, safe for degenerate zero-length directions.
+static void ExtendAway(int& ex, int& ey, int ax, int ay, const Rect& clip) {
+	int dx = ex - ax, dy = ey - ay;
+	if (!dx && !dy) { ex = ax + 1; return; }
+	// Manual bounds test -- this fork's Rect has no Expanded().
+	int L = clip.left - 100000, R = clip.right + 100000;
+	int T = clip.top - 100000, B = clip.bottom + 100000;
+	int guard = 0;
+	while (ex >= L && ex <= R && ey >= T && ey <= B && guard++ < 4096) {
+		ex += dx >= 0 ? 512 : -512;
+		ey += dy >= 0 ? 512 : -512;
+	}
+}
+
 void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
+	if (!co.show || !chart) return;
 	buf_count = data_count;
 	r = GetGraphCtrlRect();
 	diff = hi - lo;
 	h = r.GetHeight();
-	
-	if (co.type == OBJ_TREND) {
-		int x = border;
-		int x0i = co.pos0 + count + shift - buf_count;
-		int x0 = (x+(x0i+0.5)*div);
-		int y0 = (int)(r.top +  (1 - (co.price0  - lo) / diff) * h);
-		int x1i = co.pos1 + count + shift - buf_count;
-		int x1 = (x+(x1i+0.5)*div);
-		int y1 = (int)(r.top +  (1 - (co.price1  - lo) / diff) * h);
-		
-		int ydiff = y0 - y1;
-		int xdiff = x0 - x1;
-		while (r.Contains(Point(x1, y1))) {
-			x1 -= xdiff;
-			y1 -= ydiff;
-		}
-		while (r.Contains(Point(x0, y0))) {
-			x0 += xdiff;
-			y0 += ydiff;
-		}
-		
-		d.DrawLine(x0, y0, x1, y1, 2, co.clr);
+	if (diff <= 0 || div <= 0) return;
+
+	int period_sec = cont.GetSecondPeriod();
+	int64 ref = ObjectsRefTime(period_sec);
+	auto XAt = [&](int64 t) {
+		int64 d = ref - t;
+		if (d < 0) d = 0;                       // future-dated anchor clamps to newest bar
+		int bfl = period_sec > 0 ? (int)(d / period_sec) : 0;
+		int col = count + shift - 1 - bfl;
+		return border + (int)((col + 0.5) * div);
+	};
+	auto YAt = [&](double p) {
+		return (int)(r.top + (1 - (p - lo) / diff) * h);
+	};
+	Color pen = ObjColor(co.clr, chart->theme.foreground);
+	int wdt = Upp::max(1, co.width);
+
+	switch (co.type) {
+	case OBJ_VLINE: {
+		int x = XAt(co.a0.time);
+		if (x >= r.left - 1 && x <= r.right + 1)
+			d.DrawLine(x, r.top, x, r.bottom, wdt, pen);
+		break;
 	}
-	else if (co.type == OBJ_VLINE) {
-		int x = border;
-		int x0i = co.pos0 + count + shift - buf_count;
-		int x0 = (x+(x0i+0.5)*div);
-		
-		d.DrawLine(x0, r.top, x0, r.bottom, 2, co.clr);
+	case OBJ_HLINE: {
+		int y = YAt(co.a0.price);
+		d.DrawLine(r.left, y, r.right, y, wdt, pen);
+		break;
 	}
+	case OBJ_TREND: {
+		int x0 = XAt(co.a0.time), y0 = YAt(co.a0.price);
+		int x1 = XAt(co.a1.time), y1 = YAt(co.a1.price);
+		// Extend both ends across the pane (v1 trick: walk OUT of the rect).
+		int ydiff = y0 - y1, xdiff = x0 - x1;
+		while (r.Contains(Point(x1, y1))) { x1 -= xdiff; y1 -= ydiff; }
+		while (r.Contains(Point(x0, y0))) { x0 += xdiff; y0 += ydiff; }
+		d.DrawLine(x0, y0, x1, y1, wdt, pen);
+		break;
+	}
+	case OBJ_RAY: {
+		int x0 = XAt(co.a0.time), y0 = YAt(co.a0.price);
+		int x1 = XAt(co.a1.time), y1 = YAt(co.a1.price);
+		ExtendAway(x1, y1, x0, y0, r);
+		d.DrawLine(x0, y0, x1, y1, wdt, pen);
+		break;
+	}
+	case OBJ_SEGMENT: {
+		d.DrawLine(XAt(co.a0.time), YAt(co.a0.price),
+		           XAt(co.a1.time), YAt(co.a1.price), wdt, pen);
+		break;
+	}
+	case OBJ_RECTANGLE: {
+		int x0 = XAt(co.a0.time), y0 = YAt(co.a0.price);
+		int x1 = XAt(co.a1.time), y1 = YAt(co.a1.price);
+		int rx = Upp::min(x0, x1), ry = Upp::min(y0, y1);
+		int rw = Upp::abs(x1 - x0), rh = Upp::abs(y1 - y0);
+		if (co.bg >= 0)
+			d.DrawRect(rx, ry, rw, rh, ObjColor(co.bg, Color(230, 230, 230)));
+		d.DrawLine(rx, ry, rx + rw, ry, wdt, pen);
+		d.DrawLine(rx + rw, ry, rx + rw, ry + rh, wdt, pen);
+		d.DrawLine(rx + rw, ry + rh, rx, ry + rh, wdt, pen);
+		d.DrawLine(rx, ry + rh, rx, ry, wdt, pen);
+		break;
+	}
+	case OBJ_TRIANGLE: {
+		// Three corners a0/a1/a2 as plain lines (DrawPolygon fill semantics
+		// vary across forks; explicit lines render identically everywhere).
+		int ax = XAt(co.a0.time), ay = YAt(co.a0.price);
+		int bx = XAt(co.a1.time), by = YAt(co.a1.price);
+		int cx = XAt(co.a2.time), cy = YAt(co.a2.price);
+		d.DrawLine(ax, ay, bx, by, wdt, pen);
+		d.DrawLine(bx, by, cx, cy, wdt, pen);
+		d.DrawLine(cx, cy, ax, ay, wdt, pen);
+		break;
+	}
+	case OBJ_ELLIPSE: {
+		int x0 = XAt(co.a0.time), y0 = YAt(co.a0.price);
+		int x1 = XAt(co.a2.time), y1 = YAt(co.a2.price);
+		int rx = Upp::min(x0, x1), ry = Upp::min(y0, y1);
+		int rw = Upp::max(1, Upp::abs(x1 - x0)), rh = Upp::max(1, Upp::abs(y1 - y0));
+		d.DrawEllipse(rx, ry, rw, rh, Null, wdt, pen);
+		break;
+	}
+	case OBJ_TEXT: {
+		int x = XAt(co.a0.time), y = YAt(co.a0.price);
+		WString wt(co.text);   // UTF-8 decode; DrawText has no String overload here
+		d.DrawText(x, y - fonth, wt, StdFont(), pen);
+		break;
+	}
+	case OBJ_ARROW_UP:
+	case OBJ_ARROW_DOWN: {
+		int x = XAt(co.a0.time), y = YAt(co.a0.price);
+		int s = 6 + co.width;
+		if (co.type == OBJ_ARROW_UP) {
+			d.DrawLine(x, y - s, x - s / 2, y + s / 2, wdt, pen);
+			d.DrawLine(x, y - s, x + s / 2, y + s / 2, wdt, pen);
+			d.DrawLine(x - s / 2, y + s / 2, x + s / 2, y + s / 2, wdt, pen);
+		} else {
+			d.DrawLine(x, y + s, x - s / 2, y - s / 2, wdt, pen);
+			d.DrawLine(x, y + s, x + s / 2, y - s / 2, wdt, pen);
+			d.DrawLine(x - s / 2, y - s / 2, x + s / 2, y - s / 2, wdt, pen);
+		}
+		break;
+	}
+	case OBJ_MARK_THUMBS_UP:
+	case OBJ_MARK_THUMBS_DOWN:
+	case OBJ_MARK_STOP: {
+		int x = XAt(co.a0.time), y = YAt(co.a0.price);
+		int s = 5;
+		d.DrawRect(x - s, y - s, 2 * s, 2 * s, pen);          // square body
+		int dot = co.type == OBJ_MARK_THUMBS_DOWN ? -2 : 2;   // +/- marker dot
+		d.DrawRect(x - 1, y + dot - 1, 3, 3, chart->theme.background);
+		break;
+	}
+	case OBJ_MARK_CHECK: {
+		int x = XAt(co.a0.time), y = YAt(co.a0.price);
+		d.DrawLine(x - 5, y, x - 1, y + 4, wdt, pen);
+		d.DrawLine(x - 1, y + 4, x + 6, y - 5, wdt, pen);
+		break;
+	}
+	case OBJ_PRICE_LABEL_LEFT:
+	case OBJ_PRICE_LABEL_RIGHT: {
+		int y = YAt(co.a0.price);
+		String cap = co.text.GetCount() ? co.text
+		   : FormatDoubleFix(co.a0.price, 5);                  // digits-agnostic default
+		WString wt(cap);
+		int bw = 90, bh = fonth + 6;
+		int bx = co.type == OBJ_PRICE_LABEL_LEFT ? r.left + 2 : r.right - bw - 2;
+		int by = Upp::clamp(y - bh / 2, r.top, r.bottom - bh);
+		d.DrawRect(bx, by, bw, bh, chart->theme.background);
+		d.DrawLine(bx, by, bx + bw, by, wdt, pen);
+		d.DrawLine(bx + bw, by, bx + bw, by + bh, wdt, pen);
+		d.DrawLine(bx + bw, by + bh, bx, by + bh, wdt, pen);
+		d.DrawLine(bx, by + bh, bx, by, wdt, pen);
+		d.DrawText(bx + 4, by + 3, wt, StdFont(), pen);
+		break;
+	}
+	default:
+		break;   // tier-2 types arrive in G5c; unknown values draw nothing
+	}
+}
+
+// Inverse of the DrawObject mapping (synthetic time model -- see header caveat).
+// obj_period_sec is captured by Paint whenever a DataBridge core is seen, so
+// this works without a Core handle; default 60s until the first paint.
+bool GraphCtrl::ScreenToAnchor(Point p, int64& time_out, double& price_out) {
+	if (div <= 0 || diff <= 0 || h <= 0 || !data_count) return false;
+	int period = obj_period_sec > 0 ? obj_period_sec : 60;
+	Rect gr = GetGraphCtrlRect();
+	double col = (p.x - border) / (double)div - 0.5;
+	int bfl = count + shift - 1 - (int)col;
+	time_out = ObjectsTimeAtBarsFromLatest(bfl, period);
+	price_out = lo + (1 - (p.y - gr.top) / (double)h) * diff;
+	return true;
 }
 
 bool GraphCtrl::Key(dword key, int count) {

@@ -35,7 +35,12 @@ Overlook::Overlook() : watch(this) {
 	status.AddFrame(network.Right(200));
 	
 	cman.WhenActiveWindowChanges = THISBACK(ActiveWindowChanged);
-	
+
+	// G5a: every chart-object mutation through the facade (Insert menu now,
+	// future MQL intrinsics later) repaints the visible chart. THISBACK form --
+	// raw lambdas do not implicitly convert to this fork's CallbackN.
+	ChartObjects::WhenObjectsChanged = THISBACK(RepaintVisibleChart);
+
 	watch.WhenOpenChart = THISBACK(OpenChartBars);
 	
 	NewOrderWindow::WhenOrdersChanged = THISBACK(Data);
@@ -288,7 +293,8 @@ void Overlook::InsertMenu(Bar& bar) {
 	// NOT captured (VERIFICATIONS open question); Lines/Channels/Gann/Fibonacci/
 	// Shapes/Marks are INFERRED from MT4 domain knowledge -- pending confirmation.
 	// The indicator root's extra leading rows in the capture are a flagged
-	// "phantom row" anomaly and are deliberately not modeled. All leaves inert.
+	// "phantom row" anomaly and are deliberately not modeled. Indicator leaves
+	// stay inert; object-tool leaves went live per-tier in G5a (see below).
 	bar.Sub("Indicators", [](Bar& b) {
 		b.Sub("Trend", [](Bar& sb) {
 			sb.Add(false, "Average Directional Movement Index", Callback());
@@ -354,14 +360,22 @@ void Overlook::InsertMenu(Bar& bar) {
 			sb.Add(false, "Zigzag", Callback());
 		});
 	});
-	// --- object-tool groups (seed set for the graph-object model + MQL hook, G5) ---
-	bar.Sub("Lines", [](Bar& b) {
-		b.Add(false, "Vertical Line", Callback());
-		b.Add(false, "Horizontal Line", Callback());
-		b.Add(false, "Trendline", Callback());
+	// --- object-tool groups ---------------------------------------------------
+	// G5a: tier-1 geometry leaves are LIVE -- each creates its object at the
+	// last cursor position via Overlook::InsertChartObject -> facade -> shared
+	// per-symbol+tf store (persistence + repaint ride the facade path). Group
+	// titles remain INFERRED (never captured; VERIFICATIONS open question).
+	// "Trendline by Single" maps to OBJ_RAY [I] -- single-anchor directional
+	// line is the closest MT4-domain reading of the OCR-verbatim capture text.
+	bar.Sub("Lines", [=](Bar& b) {
+		b.Add(true, "Vertical Line", [=] { InsertChartObject(OBJ_VLINE); });
+		b.Add(true, "Horizontal Line", [=] { InsertChartObject(OBJ_HLINE); });
+		b.Add(true, "Trendline", [=] { InsertChartObject(OBJ_TREND); });
 		// Capture reads "Trendline by Sngle" (OCR-verbatim); corrected spelling here.
-		b.Add(false, "Trendline by Single", Callback());
+		b.Add(true, "Trendline by Single", [=] { InsertChartObject(OBJ_RAY); });
 	});
+	// Tier-2 derived families stay DISABLED/inert until G5c (design tmp/27 S6):
+	// their geometry is computed from base anchors and needs its own paint work.
 	bar.Sub("Channels", [](Bar& b) {
 		b.Add(false, "Fibonacci", Callback());
 		b.Add(false, "Linear Regression", Callback());
@@ -380,20 +394,20 @@ void Overlook::InsertMenu(Bar& bar) {
 		b.Add(false, "Arcs", Callback());
 		b.Add(false, "Expansion", Callback());
 	});
-	bar.Sub("Shapes", [](Bar& b) {
-		b.Add(false, "Rectangle", Callback());
-		b.Add(false, "Triangle", Callback());
-		b.Add(false, "Ellipse", Callback());
+	bar.Sub("Shapes", [=](Bar& b) {   // G5a: live tier-1 geometry
+		b.Add(true, "Rectangle", [=] { InsertChartObject(OBJ_RECTANGLE); });
+		b.Add(true, "Triangle", [=] { InsertChartObject(OBJ_TRIANGLE); });
+		b.Add(true, "Ellipse", [=] { InsertChartObject(OBJ_ELLIPSE); });
 	});
-	bar.Sub("Marks", [](Bar& b) {
-		b.Add(false, "Thumbs Up", Callback());
-		b.Add(false, "Thumbs Down", Callback());
-		b.Add(false, "Arrow Up", Callback());
-		b.Add(false, "Arrow Down", Callback());
-		b.Add(false, "Stop Sign", Callback());
-		b.Add(false, "Check Sign", Callback());
-		b.Add(false, "Left Price Label", Callback());
-		b.Add(false, "Right Price Label", Callback());
+	bar.Sub("Marks", [=](Bar& b) {    // G5a: live; glyphs are simple stand-ins pending visual spec
+		b.Add(true, "Thumbs Up", [=] { InsertChartObject(OBJ_MARK_THUMBS_UP); });
+		b.Add(true, "Thumbs Down", [=] { InsertChartObject(OBJ_MARK_THUMBS_DOWN); });
+		b.Add(true, "Arrow Up", [=] { InsertChartObject(OBJ_ARROW_UP); });
+		b.Add(true, "Arrow Down", [=] { InsertChartObject(OBJ_ARROW_DOWN); });
+		b.Add(true, "Stop Sign", [=] { InsertChartObject(OBJ_MARK_STOP); });
+		b.Add(true, "Check Sign", [=] { InsertChartObject(OBJ_MARK_CHECK); });
+		b.Add(true, "Left Price Label", [=] { InsertChartObject(OBJ_PRICE_LABEL_LEFT); });
+		b.Add(true, "Right Price Label", [=] { InsertChartObject(OBJ_PRICE_LABEL_RIGHT); });
 	});
 }
 
@@ -597,6 +611,72 @@ void Overlook::GlobalVariables() {
 	// tmp\global-variables.txt across sessions (see Dialogs.cpp for the format).
 	GlobalVariablesWindow dlg;
 	dlg.Run();
+}
+
+void Overlook::RepaintVisibleChart() {
+	// G5a facade callback target: repaint whatever chart window is visible.
+	Chart* c = cman.GetVisibleChart();
+	if (c) c->PostRefresh();
+}
+
+void Overlook::InsertChartObject(int type) {
+	// G5a: create a tier-1 chart object anchored at the last mouse position over
+	// the visible chart's main pane (pane centre when the mouse never entered),
+	// registered through the facade so persistence + repaint + future-MQL parity
+	// all ride the same path. Default secondary anchors are PLACEHOLDERS (10/20
+	// bars out, +/-0.1% price) -- drag-editing lands in G5b.
+	Chart* c = cman.GetVisibleChart();
+	if (!c) {
+		LOG("InsertChartObject: no visible chart window");
+		return;
+	}
+	if (!c->GetGraphCount()) {
+		LOG("InsertChartObject: chart has no graphs yet");
+		return;
+	}
+	GraphCtrl& g = c->GetGraph(0);
+	Point mp = g.latest_mouse_move_pt;      // protected member; Overlook is a friend
+	if (mp.x < 0 || mp.y < 0) {             // pre-hover fallback: pane centre (no Rect::Center here)
+		Rect gr = g.GetRect();
+		mp = Point((gr.left + gr.right) / 2, (gr.top + gr.bottom) / 2);
+	}
+	int64 t = 0;
+	double p = 0;
+	if (!g.ScreenToAnchor(mp, t, p)) {
+		LOG("InsertChartObject: pane geometry not ready (never painted?)");
+		return;
+	}
+	int period = g.obj_period_sec > 0 ? g.obj_period_sec : 60;
+	int64 t2 = t + 10 * period;             // placeholder secondary anchor...
+	double p2 = p != 0.0 ? p * 1.001 : 1.0;
+	int64 t3 = t + 20 * period;
+	double p3 = p != 0.0 ? p * 0.999 : -1.0;
+
+	// Unique name within the store ("obj_N" with numeric suffix on collision).
+	ObjStore& st = c->GetObjects();
+	String name;
+	for(int k = 0; ; k++) {
+		name = Format("obj_%d", st.GetCount() + 1 + k);
+		if (st.Find(name) < 0) break;
+		if (k > 100) { LOG("InsertChartObject: name space exhausted"); return; }
+	}
+
+	int sym = c->GetSymbol(), tf = c->GetTf();
+	bool two = type == OBJ_TREND || type == OBJ_RAY || type == OBJ_SEGMENT ||
+	             type == OBJ_RECTANGLE;
+	bool three = type == OBJ_TRIANGLE || type == OBJ_ELLIPSE;
+	if (two || three)
+		ChartObjects::Create(sym, tf, name, type, t, p, t2, p2);
+	else
+		ChartObjects::Create(sym, tf, name, type, t, p);
+	if (three) {
+		// SetDouble route keeps the full int64 epoch (no 2038 truncation).
+		ChartObjects::SetDouble(sym, tf, name, ChartObjects::PROP_TIME3, (double)t3);
+		ChartObjects::SetDouble(sym, tf, name, ChartObjects::PROP_PRICE3, p3);
+	}
+	if (type == OBJ_TEXT)
+		ChartObjects::SetString(sym, tf, name, ChartObjects::PROP_TEXT, "text");
+	LOG("InsertChartObject: created " + name + " type=" + AsString(type));
 }
 
 void Overlook::NewOrder() {

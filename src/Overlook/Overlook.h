@@ -171,6 +171,8 @@ public:
 	void RunScript();
 	void HistoryCenter();
 	void GlobalVariables();
+	void InsertChartObject(int type);   // G5a: Insert-menu object creation at cursor
+	void RepaintVisibleChart();         // G5a: facade WhenObjectsChanged target
 	void Options();
 	void TileWindow();
 	void TileWindowVert();

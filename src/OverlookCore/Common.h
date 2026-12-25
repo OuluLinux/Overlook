@@ -1344,18 +1344,63 @@ public:
 
 
 
+// ============================================================================
+// G5a chart-object model v2 (design: repo tmp/27-g5-graph-objects-design.md,
+// Seppo ruling 2026-12-25 "proceed with recommendations": shared ownership per
+// symbol+tf, fibo-first tier 2, no .chr import). Replaces the dormant v1 stub
+// (bar-index anchors, five types, two of which never painted). Anchors are
+// TIME+PRICE pairs per MT4 semantics; the screen mapping is synthetic until
+// the storage layer exposes real per-bar timestamps -- see ChartObjects.h for
+// the conversion helpers and their provenance caveat. Colors are packed
+// 0xRRGGBB ints (-1 = unset -> theme default) to match MQL's ARGB color ints
+// and dodge Color-validity questions entirely.
+//
+// Container note: stays Array<>-resident (Chart::objects was already an Array;
+// reference-stable, accepts these plain members). Do NOT move into Vector<>.
+// ============================================================================
 enum {
-	OBJ_VLINE,
-	OBJ_HLINE,
-	OBJ_TREND,
-	OBJ_ARROW_BUY,
-	OBJ_ARROW_SELL
+	OBJ_VLINE = 0,
+	OBJ_HLINE = 1,
+	OBJ_TREND = 2,          // v1 slots preserved numerically (courtesy compat)
+	OBJ_RAY,                // anchor + direction, extended to the right edge
+	OBJ_SEGMENT,            // bounded a0..a1
+	OBJ_RECTANGLE,          // bounding box a0..a1 (+bg fill when set)
+	OBJ_TRIANGLE,           // corners a0, a1, a2
+	OBJ_ELLIPSE,            // bounding box from anchor extremes
+	OBJ_TEXT,               // caption at a0 (no menu leaf captured in the model
+	                        // -- reachable via the facade / future MQL only)
+	OBJ_ARROW_UP,
+	OBJ_ARROW_DOWN,
+	OBJ_MARK_THUMBS_UP,
+	OBJ_MARK_THUMBS_DOWN,
+	OBJ_MARK_STOP,
+	OBJ_MARK_CHECK,
+	OBJ_PRICE_LABEL_LEFT,
+	OBJ_PRICE_LABEL_RIGHT
+	// Tier 2 (derived families: fibo/channel/gann/time-zones) land in G5c as
+	// additional enum values + paint branches; deliberately absent here.
+};
+// Legacy aliases: v1 declared OBJ_ARROW_BUY/OBJ_ARROW_SELL; those slots never
+// carried data (AddObject was never called pre-G5a), aliases kept so any
+// hypothetical old constant still compiles.
+enum { OBJ_ARROW_BUY = OBJ_ARROW_UP, OBJ_ARROW_SELL = OBJ_ARROW_DOWN };
+
+struct ObjAnchor {
+	int64 time = 0;         // epoch seconds (bar-open convention)
+	double price = 0;
 };
 
 struct ChartObject {
-	int type = 0, pos0 = 0, pos1 = 0;
-	double price0 = 0, price1 = 0;
-	Color clr;
+	String name;            // unique per store; the facade/MQL lookup key
+	int type = OBJ_VLINE;
+	ObjAnchor a0, a1, a2;   // a2 unused by most types
+	int clr = -1;           // packed 0xRRGGBB stroke/marks color; -1 = theme default
+	int bg = -1;            // packed 0xRRGGBB fill; -1 = no fill
+	int style = 0;          // 0 solid, 1 dot, 2 dash
+	int width = 2;          // pen width px
+	bool show = true;       // visibility toggle without deletion
+	bool selectable = true; // MT4 per-object lock (selection UI lands in G5b)
+	String text;            // captions: text objects, price labels, mark notes
 };
 
 

@@ -79,6 +79,9 @@ protected:
     double diff;
     int pos, x, y, h, c, data_shift, data_begin, data_count, draw_type, style, line_width, line_style;
 	int buf_count;
+	// G5a: bar length in seconds captured per paint (DataBridge cores), used by
+	// ScreenToAnchor for the synthetic anchor-time mapping. Default 60s.
+	int obj_period_sec = 60;
 	
 protected:
 	friend class Chart;
@@ -125,6 +128,13 @@ public:
 	bool IsTimeValueToolShown() const {return show_timevalue_tool;}
 	
 	void Seek(int pos);
+
+	// G5a: inverse of the object paint mapping -- screen point -> anchor
+	// (epoch seconds + price). Uses the synthetic bar-time model (see
+	// ChartObjects.h caveat). Returns false when the pane has never painted
+	// (no valid geometry yet) or div/h are unusable. Non-const because
+	// GetGraphCtrlRect() mutates cached geometry in this fork.
+	bool ScreenToAnchor(Point p, int64& time_out, double& price_out);
 
 	// TEMP(diag): paint-geometry exposure for headless rect export
 	int DbgScreenCount() const {return count;}

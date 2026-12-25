@@ -26,6 +26,7 @@ static Font gridfont = Arial(fonth);
 Vector<Rect> g_diag_candle_rects;
 bool g_diag_capture = false;
 int  g_diag_thin_skipped = 0;   // GAP-policy thin rows skipped in paint loop
+int  g_diag_guard_skipped = 0;  // rows refused by the render guards below (2026-12-26)
 double g_diag_window_lo = DBL_MAX;  // raw min low over painted window (unmasked)
 double g_diag_window_hi = -DBL_MAX; // raw max high over painted window (unmasked)
 
@@ -67,9 +68,58 @@ GraphCtrl::GraphCtrl() {
 static bool GraphThinRow(Core& v, int pos) {
 	if (v.GetVisibleCount() <= 3)
 		return false;             // non class-B layout: never mask
-	if (v.GetBufferValue(3, pos) > 0)
-		return false;
+	// Tick/prov column backing check (2026-12-26): on imported cores buffer 3
+	// can be MUCH shorter than the price columns (observed [3730,3635,3639,
+	// 391,24996,396]). Reading GetBufferValue(3, pos) past its total hit stale
+	// memory whose nonzero garbage claimed "real tick evidence" and let wild
+	// bars through this mask -- one origin of the fan artifact. Unbacked pos
+	// simply has no prov info; fall through to the price-based decision.
+	int v3 = v.GetBuffer(3).GetCount();
+	if ((v3 == 0 || pos < v3) && v.GetBufferValue(3, pos) > 0)
+		return false;                          // real tick evidence: never mask
 	return v.GetBufferValue(1, pos) == 0 && v.GetBufferValue(2, pos) == 0;
+}
+
+// ---- RENDER GUARDS (Seppo 2026-12-26, approved after --stats evidence) -------
+// Imported cores can carry DIFFERENT per-buffer resident counts (observed on
+// EURUSD,M15: open=3730, low=3635, high=3639, time=24996). PaintCandlesticks
+// used to iterate one shared count and read every buffer at that pos; rows
+// past a short buffer's total fell into page-in refusals whose stale/uninit
+// doubles then painted as wild wicks (the right-edge vertical-fan artifact --
+// y coords of 88008+ / garbage, nondeterministic across runs). Two guards now
+// protect every row before any GetBufferValue touches it:
+//
+//   GraphUnbackedRow: EVERY column buffer the row needs must actually hold
+//   that row. Policy matches the GAP rule above -- the pixel column stays
+//   empty, timeline geometry (indexed by i, not pos) is untouched.
+//
+//   PriceOK: belt-and-suspenders value sanity even for backed rows -- FX/CFD
+//   prices are strictly positive finite magnitudes here (the same premise the
+//   thin-row proxy already relies on), so NaN/inf/negative/stale-garbage
+//   values are refused instead of being cast to screen ints (a negative or
+//   enormous double became an out-of-pane LINE through the old code path).
+static bool GraphUnbackedRow(Core& v, int pos) {
+	// PRICE COLUMNS ONLY (0..2 = O/L/H). Secondary columns legitimately carry
+	// their own lengths (tick/prov observed at 391 rows vs 3730 prices on an
+	// imported M15 core); folding them into this positional guard blanked the
+	// whole chart on 2026-12-26. Their value-safety is GraphThinRow's job.
+	for (int j = 0; j < 3; j++) {
+		int cnt = v.GetBuffer(j).GetCount();
+		// cnt == 0 means the buffer has NOT BEEN PROMOTED yet (resident-mode
+		// laziness), NOT that the row is missing -- refusing on it deadlocked
+		// the whole chart to blank (every row skipped because no GetBufferValue
+		// ran first to trigger promotion). Only a KNOWN-NONZERO short length is
+		// proof of a count mismatch.
+		if (cnt > 0 && pos >= cnt)
+			return true;
+	}
+	return false;
+}
+
+static bool PriceOK(double p) {
+	return p == p                     // NaN refuses everything downstream
+	    && p > 0                      // zero/negative is the empty-row signature
+	    && p < DBL_MAX * 0.5;         // inf + runaway casts refuse loudly
 }
 
 void GraphCtrl::GetDataRange(Core& cont, int buffer, bool thin_mask) {
@@ -111,8 +161,13 @@ void GraphCtrl::GetDataRange(Core& cont, int buffer, bool thin_mask) {
     
 	for(int i = 0; i < count; i++) {
         int pos = c - 1 - (shift + i + data_shift);
-        if (pos > cont.GetBuffer(buffer).GetCount()) continue;
+        // Off-by-one fix (was `pos >`): pos == GetCount() is one past the last
+        // row -- GetBufferValue there read stale memory into the autoscale range.
+        if (pos >= cont.GetBuffer(buffer).GetCount()) continue;
         if (pos >= c || pos < data_begin) continue;
+        // Render-guard discipline applies to autoscale too: one poisoned row
+        // outside [lo..hi] would crush every candle toward the pane center.
+        if (GraphUnbackedRow(cont, pos)) continue;
         double value = cont.GetBufferValue(buffer, pos);
         if (skip_zero && value == 0) continue;
         if (thin_mask && GraphThinRow(cont, pos)) continue;
@@ -470,6 +525,11 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
         // GAP policy (#34 follow-up): thin seconds are left unpainted; x stays
         // aligned because geometry indexes i, not pos (same trick as the
         // bounds-skip above). An empty pixel column IS the gap marker.
+        // Unbacked-row refusal BEFORE any probe read: on count-mismatched
+        // imported cores the diag probes below would themselves hit the same
+        // stale memory the guards exist to refuse.
+        if (GraphUnbackedRow(values, pos)) {g_diag_guard_skipped++; continue;}
+
         { double dbg_l = values.GetBufferValue(1, pos); double dbg_h = values.GetBufferValue(2, pos); if (dbg_l < g_diag_window_lo) g_diag_window_lo = dbg_l; if (dbg_h > g_diag_window_hi) g_diag_window_hi = dbg_h; } if (GraphThinRow(values, pos)) {g_diag_thin_skipped++; continue;}
 
         double open  = values.GetBufferValue(0, pos);
@@ -479,12 +539,19 @@ void GraphCtrl::PaintCandlesticks(Draw& W, Core& values) {
 		// the gap to the next real bar so a candle adjacent to an EMPTY second
 		// does not draw a body plunging to zero (MT4-style continuous line).
 		int cp = pos + 1;
-		while (cp < c && GraphThinRow(values, cp)) cp++;
+		while (cp < c && (GraphUnbackedRow(values, cp) || GraphThinRow(values, cp))) cp++;
 		double close =
 			cp < c ?
 				values.GetBufferValue(0, cp) :
 				open;
-        
+
+        // Value sanity even for backed rows: refuse NaN/inf/non-positive before
+        // they become screen-int casts (the exact path that painted the fan).
+        if (!PriceOK(open) || !PriceOK(low) || !PriceOK(high) || !PriceOK(close)) {
+            g_diag_guard_skipped++;
+            continue;
+        }
+
         O = (1 - (open  - lo) / diff) * h;
         H = (1 - (high  - lo) / diff) * h;
         L = (1 - (low   - lo) / diff) * h;

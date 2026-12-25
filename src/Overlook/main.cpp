@@ -248,6 +248,7 @@ static void ChartDiagRun(const String& spec) {
 	ImageDraw img(Size(W, H));
 	g_diag_candle_rects.Clear();
 	g_diag_thin_skipped = 0;
+	g_diag_guard_skipped = 0;
 	g_diag_window_lo = DBL_MAX;
 	g_diag_window_hi = -DBL_MAX;
 	g_diag_capture = true;
@@ -257,6 +258,7 @@ static void ChartDiagRun(const String& spec) {
 	fo << "# paint screen_count=" << g.DbgScreenCount() << " shift=" << g.DbgShift()
 	   << " hi=" << g.DbgHi() << " lo=" << g.DbgLo()
 	   << " thins_skipped=" << g_diag_thin_skipped
+	   << " guard_skipped=" << g_diag_guard_skipped
 	   << " win_lo=" << g_diag_window_lo << " win_hi=" << g_diag_window_hi << "\n";
 	fo << "# rects=" << g_diag_candle_rects.GetCount() << "\n";
 	for (int i = 0; i < g_diag_candle_rects.GetCount(); i++) {

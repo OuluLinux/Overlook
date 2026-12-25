@@ -429,6 +429,17 @@ CONSOLE_APP_MAIN {
 	Cout() << "core factory=" << top->GetFactory() << " sym=" << top->GetSymbol()
 	       << " tf=" << top->GetTimeframe() << " bars=" << top->GetBars()
 	       << " period=" << period << "s databridge=" << (db ? "yes" : "NO") << "\n";
+	// Per-buffer resident counts: the render guards key off these, and imported
+	// cores are known to carry MISMATCHED per-buffer lengths (storage task 037).
+	{
+		String bc;
+		for (int j = 0; j < top->GetBufferCount(); j++) {
+			if (j) bc += ",";
+			bc += AsString(top->GetBuffer(j).GetCount());
+		}
+		Cout() << "buffer counts visible=" << top->GetVisibleCount()
+		       << " total=" << top->GetBufferCount() << " [" << bc << "]\n";
+	}
 
 	if (demo)
 		SeedDemoObjects(*top, sym, tf, period);

@@ -19,6 +19,7 @@ class Chart;
 extern Vector<Rect> g_diag_candle_rects;
 extern bool g_diag_capture;
 extern int  g_diag_thin_skipped;
+extern int  g_diag_guard_skipped;   // rows refused by render guards (count-mismatch / bad-value)
 extern double g_diag_window_lo;
 extern double g_diag_window_hi;
 

@@ -233,6 +233,44 @@ public:
 
 };
 
+
+// Chart-object properties dialog (right-click an object > Properties) -- G5b.
+// Fields: Name (uniqueness-guarded by the facade on rename), Type label
+// (read-only), Color / Background as hex fields (empty = theme default, i.e.
+// packed -1), Style droplist (Solid/Dot/Dash), Width, Text, Show / Selectable
+// checkboxes. Applies through the ChartObjects facade -- each field is one
+// Set* call carrying its own save+repaint (N is tiny; noted in impl). OK
+// aborts (stays open) on duplicate rename or unparseable hex.
+class ChartObjectPropsWindow : public TopWindow {
+
+	// Vars
+	int sym, tf;
+	String orig_name;          // store lookup key for the first apply round
+	bool show_v = true, sel_v = true;   // OptionBox state mirrors (no programmatic read API needed)
+
+	Upp::Label lblName, lblType, lblClr, lblBg, lblStyle, lblWidth, lblText, lblShow, lblSel;
+	StaticText typeView;   // read-only type-name display
+	EditString nameField, clrField, bgField, txtField, widthField;
+	DropList styleDrop;
+	OptionBox optShow, optSel;
+	Button okBtn, cancelBtn;
+
+	void BuildUI(const ChartObject& o);
+	void SyncToControls(const ChartObject& o);
+	void DoOK();
+	void DoCancel() {Close();}
+
+public:
+
+	// Ctors
+	typedef ChartObjectPropsWindow CLASSNAME;
+	ChartObjectPropsWindow(int sym, int tf, const ChartObject& src);
+
+	virtual bool Key(dword key, int count);
+	void DoClose() {Close();}
+
+};
+
 }
 
 

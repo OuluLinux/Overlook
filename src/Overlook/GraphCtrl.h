@@ -1,6 +1,8 @@
 #ifndef _Overlook_GraphCtrl_h_
 #define _Overlook_GraphCtrl_h_
 
+#include "ChartObjects.h"   // G5b: ObjStore/ObjAnchor types for interaction state
+
 namespace Overlook {
 
 enum {GRAPH_PRICE_NONE, GRAPH_PRICE_BAR, GRAPH_PRICE_CANDLESTICKS, GRAPH_PRICE_LINE};
@@ -82,6 +84,26 @@ protected:
 	// G5a: bar length in seconds captured per paint (DataBridge cores), used by
 	// ScreenToAnchor for the synthetic anchor-time mapping. Default 60s.
 	int obj_period_sec = 60;
+
+	// ---- G5b object interaction state ---------------------------------------
+	String obj_sel_name;          // selected object NAME (" " = none); name-keyed so
+	                              // it survives index shifts from inserts/deletes
+	bool   obj_drag = false;      // left-button object drag; suppresses pan while true
+	int    obj_drag_anchor = 0;   // 0 = whole body, 1..3 -> a0..a2
+	ObjAnchor drag_orig[3];       // anchor snapshot taken at drag start (body deltas)
+	int64  drag_t0 = 0;           // grab-point time/price (delta origin for body drags)
+	double drag_p0 = 0;
+
+	bool  PrepObjGeom();                        // caches r/diff/h; false when unusable
+	int   ObjX(int64 t) const;                  // synthetic time model -> screen x
+	int   ObjY(double p) const;                 // price -> screen y
+	int   ObjAnchorPts(const ChartObject& co, Point out[3]) const;  // handle points + count
+	int   HitObject(Point p, int& anchor_out);  // topmost hit store index, or -1
+	void  UpdateObjectDrag(Point p);
+	void  EndObjectDrag();
+	void  LocalObjectMenu(Bar& bar);
+	void  MenuObjectProps();
+	void  MenuObjectDelete();
 	
 protected:
 	friend class Chart;
@@ -119,7 +141,7 @@ public:
 	virtual void MouseWheel(Point p, int zdelta, dword keyflags);
 	virtual void LeftDown(Point p, dword keyflags);
 	virtual void LeftUp(Point p, dword keyflags);
-	virtual void RightDown(Point, dword);
+	virtual void RightDown(Point p, dword);
 	virtual void MiddleDown(Point p, dword keyflags);
 	
 	void GetDataRange(Core& cont, int buffer, bool thin_mask = false);

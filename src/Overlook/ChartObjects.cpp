@@ -161,6 +161,29 @@ namespace ChartObjects {
 
 Callback WhenObjectsChanged;
 
+String ObjectTypeName(int type) {
+	switch (type) {
+	case OBJ_VLINE:          return "Vertical line";
+	case OBJ_HLINE:          return "Horizontal line";
+	case OBJ_TREND:          return "Trendline";
+	case OBJ_RAY:            return "Ray";
+	case OBJ_SEGMENT:        return "Segment";
+	case OBJ_RECTANGLE:      return "Rectangle";
+	case OBJ_TRIANGLE:       return "Triangle";
+	case OBJ_ELLIPSE:        return "Ellipse";
+	case OBJ_TEXT:           return "Text";
+	case OBJ_ARROW_UP:       return "Arrow up";
+	case OBJ_ARROW_DOWN:     return "Arrow down";
+	case OBJ_MARK_THUMBS_UP: return "Mark thumbs up";
+	case OBJ_MARK_THUMBS_DOWN:return "Mark thumbs down";
+	case OBJ_MARK_STOP:      return "Mark stop";
+	case OBJ_MARK_CHECK:     return "Mark check";
+	case OBJ_PRICE_LABEL_LEFT: return "Price label left";
+	case OBJ_PRICE_LABEL_RIGHT:return "Price label right";
+	default: return Format("Type %d", type);   // tier-2 values arrive in G5c
+	}
+}
+
 static Mutex& FacadeMutex() {
 	static Mutex m;
 	return m;

@@ -893,4 +893,148 @@ bool GlobalVariablesWindow::Key(dword key, int count) {
 	return false;
 }
 
+// ============================================================================
+// G5b chart-object properties dialog (right-click an object > Properties).
+//
+// Every field applies through the ChartObjects facade -- one Set* call per
+// field, each carrying its own Save + WhenObjectsChanged repaint. That is up
+// to ~7 small file writes per OK click; stores are tiny and this is a
+// human-paced dialog, so the simplicity of the canonical path wins over batch
+// mutation here (unlike drag gestures, which batch by design -- see
+// GraphCtrl::UpdateObjectDrag). Rename goes FIRST because subsequent Set*
+// calls key off the new name; a duplicate rename aborts with the dialog open.
+// ============================================================================
+
+// Hex color parse: "" -> -1 (theme default); "#RRGGBB"/"RRGGBB" -> packed int;
+// anything else -> false (caller aborts OK). Manual scan avoids depending on
+// StrHex-style helpers whose exact names vary across fork revisions.
+static bool ParseHexColor(String s, int& out) {
+	out = -1;
+	s.Replace(" ", "");
+	if (!s.GetCount()) return true;              // empty = theme default
+	if (s[0] == '#') s = s.Mid(1);   // fork String has no .Get member; subscript is const
+	if (s.GetCount() != 6) return false;
+	int v = 0;
+	for(int i = 0; i < 6; i++) {
+		char ch = s[i];
+		int d;
+		if (ch >= '0' && ch <= '9')      d = ch - '0';
+		else if (ch >= 'a' && ch <= 'f') d = ch - 'a' + 10;
+		else if (ch >= 'A' && ch <= 'F') d = ch - 'A' + 10;
+		else return false;
+		v = v * 16 + d;
+	}
+	out = v;
+	return true;
+}
+
+ChartObjectPropsWindow::ChartObjectPropsWindow(int sym, int tf, const ChartObject& src)
+: sym(sym), tf(tf), orig_name(src.name) {
+	BuildUI(src);
+	SyncToControls(src);
+}
+
+void ChartObjectPropsWindow::BuildUI(const ChartObject& o) {
+	Title("Properties of object");
+	SetRect(Size(430, 372));   // fixed layout; bottom buttons anchored right
+	Zoomable(false);
+
+	lblName.SetLabel("Name");
+	lblType.SetLabel("Type");
+	lblClr.SetLabel("Color");
+	lblBg.SetLabel("Background");
+	lblStyle.SetLabel("Style");
+	lblWidth.SetLabel("Width");
+	lblText.SetLabel("Text");
+	lblShow.SetLabel("Show");
+	lblSel.SetLabel("Selectable");
+	typeView.SetText(ChartObjects::ObjectTypeName(o.type));   // read-only display row
+
+	styleDrop.Add("Solid");
+	styleDrop.Add("Dot");
+	styleDrop.Add("Dash");
+
+	okBtn.SetLabel("OK");
+	cancelBtn.SetLabel("Cancel");
+	okBtn.WhenAction = THISBACK(DoOK);
+	cancelBtn.WhenAction = THISBACK(DoCancel);
+	// OptionBox state tracking: member bools mirror the visual toggle, seeded
+	// from the object in SyncToControls (no programmatic read API assumed).
+	optShow.WhenPush << [this] { show_v = !show_v; };
+	optSel.WhenPush  << [this] { sel_v  = !sel_v;  };
+
+	const int ROWH = 30;
+	int y = 10;
+	auto addRow = [&](Upp::Label& l, Ctrl& c) {
+		l.SetRect(8, y, 92, 24);   Add(l);
+		c.SetRect(104, y, 312, 24); Add(c);
+		y += ROWH;
+	};
+	addRow(lblName, nameField);
+	addRow(lblType, typeView);
+	addRow(lblClr, clrField);
+	addRow(lblBg, bgField);
+	addRow(lblStyle, styleDrop);
+	addRow(lblWidth, widthField);
+	addRow(lblText, txtField);
+	lblShow.SetRect(104, y, 92, 24);  Add(lblShow);
+	optShow.SetRect(200, y, 60, 24);  Add(optShow);
+	y += ROWH;
+	lblSel.SetRect(104, y, 92, 24);  Add(lblSel);
+	optSel.SetRect(200, y, 60, 24);  Add(optSel);
+
+	Add(okBtn.RightPos(104, 90).BottomPos(8, 26));
+	Add(cancelBtn.RightPos(8, 90).BottomPos(8, 26));
+}
+
+void ChartObjectPropsWindow::SyncToControls(const ChartObject& o) {
+	nameField.SetText(~o.name);
+	clrField.SetText(o.clr >= 0 ? Format("%06X", o.clr) : String());
+	bgField.SetText(o.bg  >= 0 ? Format("%06X", o.bg)  : String());
+	txtField.SetText(~o.text);
+	widthField.SetText(Format("%d", o.width));
+	styleDrop.SetIndex(Upp::clamp(o.style, 0, 2));
+	show_v = o.show;
+	sel_v  = o.selectable;
+}
+
+void ChartObjectPropsWindow::DoOK() {
+	String nm = nameField.GetText().ToString();   // EditString holds WString (G2 lesson)
+	if (!nm.GetCount()) {
+		LOG("ObjectProps: empty name rejected");
+		return;
+	}
+	if (nm != orig_name &&
+	    !ChartObjects::SetString(sym, tf, orig_name, ChartObjects::PROP_NAME, nm)) {
+		LOG("ObjectProps: rename rejected (duplicate name?)");
+		return;   // stay open; nothing applied yet
+	}
+	int clr, bg;
+	if (!ParseHexColor(clrField.GetText().ToString(), clr)) {
+		LOG("ObjectProps: invalid color hex");
+		return;
+	}
+	if (!ParseHexColor(bgField.GetText().ToString(), bg)) {
+		LOG("ObjectProps: invalid background hex");
+		return;
+	}
+	ChartObjects::SetInteger(sym, tf, nm, ChartObjects::PROP_COLOR, clr);
+	ChartObjects::SetInteger(sym, tf, nm, ChartObjects::PROP_COLOR_BG, bg);
+	ChartObjects::SetInteger(sym, tf, nm, ChartObjects::PROP_STYLE, styleDrop.GetIndex());
+	int wdt = Atoi(widthField.GetText().ToString());
+	ChartObjects::SetInteger(sym, tf, nm, ChartObjects::PROP_WIDTH, Upp::clamp(wdt, 1, 16));
+	ChartObjects::SetString(sym, tf, nm, ChartObjects::PROP_TEXT, txtField.GetText().ToString());
+	ChartObjects::SetInteger(sym, tf, nm, ChartObjects::PROP_SHOW, show_v ? 1 : 0);
+	ChartObjects::SetInteger(sym, tf, nm, ChartObjects::PROP_SELECTABLE, sel_v ? 1 : 0);
+	Close();
+}
+
+bool ChartObjectPropsWindow::Key(dword key, int count) {
+	if (key == K_ESCAPE) {
+		DoCancel();
+		return true;
+	}
+	return false;
+}
+
 }

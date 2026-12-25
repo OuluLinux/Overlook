@@ -751,24 +751,10 @@ static void ExtendAway(int& ex, int& ey, int ax, int ay, const Rect& clip) {
 
 void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
 	if (!co.show || !chart) return;
-	buf_count = data_count;
-	r = GetGraphCtrlRect();
-	diff = hi - lo;
-	h = r.GetHeight();
-	if (diff <= 0 || div <= 0) return;
-
-	int period_sec = cont.GetSecondPeriod();
-	int64 ref = ObjectsRefTime(period_sec);
-	auto XAt = [&](int64 t) {
-		int64 d = ref - t;
-		if (d < 0) d = 0;                       // future-dated anchor clamps to newest bar
-		int bfl = period_sec > 0 ? (int)(d / period_sec) : 0;
-		int col = count + shift - 1 - bfl;
-		return border + (int)((col + 0.5) * div);
-	};
-	auto YAt = [&](double p) {
-		return (int)(r.top + (1 - (p - lo) / diff) * h);
-	};
+	obj_period_sec = Upp::max(1, cont.GetSecondPeriod());   // refresh synthetic-time input
+	if (!PrepObjGeom()) return;
+	auto XAt = [&](int64 t) { return ObjX(t); };
+	auto YAt = [&](double p) { return ObjY(p); };
 	Color pen = ObjColor(co.clr, chart->theme.foreground);
 	int wdt = Upp::max(1, co.width);
 
@@ -895,6 +881,18 @@ void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
 	default:
 		break;   // tier-2 types arrive in G5c; unknown values draw nothing
 	}
+
+	// G5b: selection decoration -- hollow squares at the used anchors, drawn in
+	// theme ink so they stay readable on any palette. Name-keyed match (not
+	// index) because stores are shared and indices shift under insert/delete.
+	if (obj_sel_name == co.name) {
+		Point hp[3];
+		int hn = ObjAnchorPts(co, hp);
+		for(int k = 0; k < hn; k++) {
+			d.DrawRect(hp[k].x - 4, hp[k].y - 4, 8, 8, chart->theme.foreground);
+			d.DrawRect(hp[k].x - 2, hp[k].y - 2, 4, 4, chart->theme.background);
+		}
+	}
 }
 
 // Inverse of the DrawObject mapping (synthetic time model -- see header caveat).
@@ -911,7 +909,222 @@ bool GraphCtrl::ScreenToAnchor(Point p, int64& time_out, double& price_out) {
 	return true;
 }
 
+// ---- G5b object selection / drag / delete ------------------------------------
+// Geometry caching shared by painter, handles and hit-test. PrepObjGeom mirrors
+// the old DrawObject prologue (same members, same GetGraphCtrlRect call), so
+// all three paths see identical coordinates within one paint cycle.
+
+bool GraphCtrl::PrepObjGeom() {
+	if (!chart || !data_count || div <= 0) return false;
+	buf_count = data_count;
+	r = GetGraphCtrlRect();
+	diff = hi - lo;
+	h = r.GetHeight();
+	return diff > 0 && h > 0;
+}
+
+int GraphCtrl::ObjX(int64 t) const {
+	int period = obj_period_sec > 0 ? obj_period_sec : 60;
+	int64 d = ObjectsRefTime(period) - t;
+	if (d < 0) d = 0;                       // future-dated anchor clamps to newest bar
+	int col = count + shift - 1 - (int)(d / period);
+	return border + (int)((col + 0.5) * div);
+}
+
+int GraphCtrl::ObjY(double p) const {
+	return (int)(r.top + (1 - (p - lo) / diff) * h);
+}
+
+// Screen points of an object's draggable anchors (handle decoration in the
+// painter AND handle grab-tests in HitObject share this single mapping).
+int GraphCtrl::ObjAnchorPts(const ChartObject& co, Point out[3]) const {
+	switch (co.type) {
+	case OBJ_VLINE:
+		out[0] = Point(ObjX(co.a0.time), (r.top + r.bottom) / 2);
+		return 1;
+	case OBJ_HLINE:
+		out[0] = Point((r.left + r.right) / 2, ObjY(co.a0.price));
+		return 1;
+	case OBJ_TREND: case OBJ_RAY: case OBJ_SEGMENT: case OBJ_RECTANGLE:
+		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
+		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
+		return 2;
+	case OBJ_TRIANGLE: case OBJ_ELLIPSE:
+		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
+		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
+		out[2] = Point(ObjX(co.a2.time), ObjY(co.a2.price));
+		return 3;
+	case OBJ_PRICE_LABEL_LEFT: case OBJ_PRICE_LABEL_RIGHT: {
+		// Bubble centre -- recomputes the painter's bubble box exactly.
+		int y = ObjY(co.a0.price);
+		int bw = 90, bh = fonth + 6;
+		int bx = co.type == OBJ_PRICE_LABEL_LEFT ? r.left + 2 : r.right - bw - 2;
+		int by = Upp::clamp(y - bh / 2, r.top, r.bottom - bh);
+		out[0] = Point(bx + bw / 2, by + bh / 2);
+		return 1;
+	}
+	default:   // text/arrows/marks: single glyph anchor
+		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
+		return 1;
+	}
+}
+
+static int DistSq(Point a, Point b) {
+	int dx = a.x - b.x, dy = a.y - b.y;
+	return dx * dx + dy * dy;
+}
+
+static double DistSegSq(Point p, Point a, Point b) {
+	double abx = b.x - a.x, aby = b.y - a.y;
+	double l2 = abx * abx + aby * aby;
+	if (l2 < 1e-9) return DistSq(p, a);
+	double t = ((p.x - a.x) * abx + (p.y - a.y) * aby) / l2;
+	t = Upp::clamp(t, 0.0, 1.0);
+	Point q(a.x + (int)(t * abx), a.y + (int)(t * aby));
+	return DistSq(p, q);
+}
+
+// Topmost-first store scan; returns the hit index and classifies the grab:
+// anchor_out 0 = body (whole-object drag), 1..3 = individual anchor drag.
+// Locked objects (!selectable) are skipped entirely, MT4-style. Ellipse/triangle
+// body tests use bbox containment -- corner clicks slightly outside the curve
+// still select the shape (deliberate simplification, logged in the design doc).
+int GraphCtrl::HitObject(Point p, int& anchor_out) {
+	anchor_out = 0;
+	if (!chart || !PrepObjGeom()) return -1;
+	ObjStore& st = chart->GetObjects();
+	const int HA_SQ = 7 * 7;    // anchor-handle grab radius^2
+	const int TH = 5;           // stroke grab distance
+	for(int i = st.GetCount() - 1; i >= 0; i--) {   // last drawn = topmost
+		const ChartObject& co = st[i];
+		if (!co.show || !co.selectable) continue;
+		Point pts[3];
+		int n = ObjAnchorPts(co, pts);
+		for(int k = 0; k < n; k++)
+			if (DistSq(p, pts[k]) <= HA_SQ) { anchor_out = k + 1; return i; }
+		switch (co.type) {
+		case OBJ_VLINE:
+			if (Upp::abs(pts[0].x - p.x) <= TH) return i;
+			break;
+		case OBJ_HLINE:
+			if (Upp::abs(pts[0].y - p.y) <= TH) return i;
+			break;
+		case OBJ_TREND: case OBJ_RAY: case OBJ_SEGMENT:
+			if (DistSegSq(p, pts[0], pts[1]) <= (double)(TH * TH)) return i;
+			break;
+		case OBJ_RECTANGLE: {
+			int L = Upp::min(pts[0].x, pts[1].x), R = Upp::max(pts[0].x, pts[1].x);
+			int T = Upp::min(pts[0].y, pts[1].y), B = Upp::max(pts[0].y, pts[1].y);
+			if (p.x >= L && p.x <= R && p.y >= T && p.y <= B) return i;
+			break;
+		}
+		case OBJ_TRIANGLE: case OBJ_ELLIPSE: {
+			int L = Upp::min(Upp::min(pts[0].x, pts[1].x), pts[2].x);
+			int R = Upp::max(Upp::max(pts[0].x, pts[1].x), pts[2].x);
+			int T = Upp::min(Upp::min(pts[0].y, pts[1].y), pts[2].y);
+			int B = Upp::max(Upp::max(pts[0].y, pts[1].y), pts[2].y);
+			if (p.x >= L && p.x <= R && p.y >= T && p.y <= B) return i;
+			break;
+		}
+		case OBJ_TEXT: {
+			// Rough caption box around the painted glyph origin.
+			int gx = pts[0].x, gy = pts[0].y - fonth;
+			int w = 12 + co.text.GetCount() * 7;
+			if (p.x >= gx - 2 && p.x <= gx + w && p.y >= gy - 2 && p.y <= gy + fonth + 2) return i;
+			break;
+		}
+		case OBJ_ARROW_UP: case OBJ_ARROW_DOWN:
+		case OBJ_MARK_THUMBS_UP: case OBJ_MARK_THUMBS_DOWN:
+		case OBJ_MARK_STOP: case OBJ_MARK_CHECK:
+			if (Upp::abs(p.x - pts[0].x) <= 9 && Upp::abs(p.y - pts[0].y) <= 9) return i;
+			break;
+		case OBJ_PRICE_LABEL_LEFT: case OBJ_PRICE_LABEL_RIGHT: {
+			int y = ObjY(co.a0.price);
+			int bw = 90, bh = fonth + 6;
+			int bx = co.type == OBJ_PRICE_LABEL_LEFT ? r.left + 2 : r.right - bw - 2;
+			int by = Upp::clamp(y - bh / 2, r.top, r.bottom - bh);
+			if (p.x >= bx && p.x <= bx + bw && p.y >= by && p.y <= by + bh) return i;
+			break;
+		}
+		default:
+			break;
+		}
+	}
+	return -1;
+}
+
+// Live drag update. NOTE (deviation from the facade-only path, deliberate):
+// per-mousemove writes mutate the ObjStore DIRECTLY for responsiveness; the
+// file save happens once on release in EndObjectDrag. The facade remains the
+// canonical API for programmatic/external callers.
+void GraphCtrl::UpdateObjectDrag(Point p) {
+	if (!chart) return;
+	int64 t;
+	double pv;
+	if (!ScreenToAnchor(p, t, pv)) return;
+	ObjStore& st = chart->GetObjects();
+	int i = st.Find(obj_sel_name);
+	if (i < 0) { obj_drag = false; return; }
+	ChartObject& o = st[i];
+	if (obj_drag_anchor >= 1) {
+		ObjAnchor* a = obj_drag_anchor == 1 ? &o.a0 : obj_drag_anchor == 2 ? &o.a1 : &o.a2;
+		a->time = t;
+		a->price = pv;
+	}
+	else {
+		int64 dt = t - drag_t0;
+		double dp = pv - drag_p0;
+		o.a0.time = drag_orig[0].time + dt;
+		o.a0.price = drag_orig[0].price + dp;
+		o.a1.time = drag_orig[1].time + dt;
+		o.a1.price = drag_orig[1].price + dp;
+		o.a2.time = drag_orig[2].time + dt;
+		o.a2.price = drag_orig[2].price + dp;
+	}
+	chart->Refresh();
+}
+
+void GraphCtrl::EndObjectDrag() {
+	if (!obj_drag) return;
+	obj_drag = false;
+	if (chart) {
+		int i = chart->GetObjects().Find(obj_sel_name);
+		if (i >= 0) chart->GetObjects().Save();   // single write per drag gesture
+		chart->Refresh();
+	}
+}
+
+void GraphCtrl::LocalObjectMenu(Bar& bar) {
+	bar.Add(true, "Properties", THISBACK(MenuObjectProps));
+	bar.Add(true, "Delete", THISBACK(MenuObjectDelete));
+}
+
+void GraphCtrl::MenuObjectProps() {
+	if (!chart || !obj_sel_name.GetCount()) return;
+	ObjStore& st = chart->GetObjects();
+	int i = st.Find(obj_sel_name);
+	if (i < 0) return;
+	ChartObjectPropsWindow dlg(chart->GetSymbol(), chart->GetTf(), st[i]);
+	dlg.Run();
+	chart->Refresh();
+}
+
+void GraphCtrl::MenuObjectDelete() {
+	if (!chart || !obj_sel_name.GetCount()) return;
+	// Facade route: keeps persistence + WhenObjectsChanged repaint consistent
+	// with every other deletion source.
+	ChartObjects::Delete(chart->GetSymbol(), chart->GetTf(), obj_sel_name);
+	obj_sel_name.Clear();
+	chart->Refresh();
+}
+
 bool GraphCtrl::Key(dword key, int count) {
+	// G5b: Delete removes the selected object (via facade: persistence + repaint
+	// ride the canonical path). Only consumed when something is actually selected.
+	if (key == K_DELETE && obj_sel_name.GetCount()) {
+		MenuObjectDelete();
+		return true;
+	}
 	if (key == K_LEFT) {
 		Seek(GetPos() + 10);
 		return true;
@@ -940,12 +1153,19 @@ bool GraphCtrl::Key(dword key, int count) {
 }
 
 void GraphCtrl::MouseMove(Point p, dword keyflags) {
+	// G5b: an active object drag suppresses pan entirely -- the gesture belongs
+	// to the object, not the chart scroll.
+	if (obj_drag) {
+		UpdateObjectDrag(p);
+		latest_mouse_move_pt = p;
+		return;
+	}
 	if (mouse_left_is_down && latest_mouse_move_pt.x != -1) {
 		int diff = latest_mouse_move_pt.x - p.x;
 		Seek(GetPos() - diff);
 	}
 	latest_mouse_move_pt = p;
-	
+
 	if (show_timevalue_tool) {
 		WhenMouseMove(p, this);
 	}
@@ -960,17 +1180,50 @@ void GraphCtrl::LeftDown(Point p, dword keyflags) {
 	latest_left_down_pt = p;
 	latest_mouse_move_pt = p;
 	SetFocus();
+	// G5b: object capture precedes pan -- a click on a selectable object grabs
+	// it (anchor handle when within handle radius, whole body otherwise);
+	// empty-space clicks clear the selection and fall through to normal nav.
+	int anchor = 0;
+	int i = HitObject(p, anchor);
+	if (i >= 0) {
+		ObjStore& st = chart->GetObjects();
+		const ChartObject& o = st[i];
+		obj_sel_name = o.name;
+		obj_drag = true;
+		obj_drag_anchor = anchor;
+		drag_orig[0] = o.a0;
+		drag_orig[1] = o.a1;
+		drag_orig[2] = o.a2;
+		ScreenToAnchor(p, drag_t0, drag_p0);
+		mouse_left_is_down = true;
+		if (show_timevalue_tool)
+			WhenTimeValueTool(false);
+		chart->Refresh();
+		return;
+	}
+	obj_sel_name.Clear();
 	mouse_left_is_down = true;
 	if (show_timevalue_tool)
 		WhenTimeValueTool(false);
 }
 
 void GraphCtrl::LeftUp(Point p, dword keyflags) {
+	EndObjectDrag();   // commits any object-drag mutation with one store save
 	mouse_left_is_down = false;
 }
 
-void GraphCtrl::RightDown(Point, dword) {
+void GraphCtrl::RightDown(Point p, dword) {
 	SetFocus();
+	// G5b: right-click ON an object selects it and opens the object menu;
+	// right-click on empty space keeps the full chart context menu.
+	int anchor = 0;
+	int i = HitObject(p, anchor);
+	if (i >= 0) {
+		obj_sel_name = chart->GetObjects()[i].name;
+		chart->Refresh();
+		MenuBar::Execute(THISBACK(LocalObjectMenu));
+		return;
+	}
 	chart->OpenContextMenu();
 }
 

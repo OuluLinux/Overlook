@@ -96,6 +96,9 @@ enum Prop {
 	PROP_SELECTABLE
 };
 
+// Human-readable type name (props dialog labels, future MQL diagnostics).
+String ObjectTypeName(int type);
+
 // Create returns the new object's index, or -1 (duplicate name / bad args).
 int  Create(int sym, int tf, const String& name, int type,
             int64 t1 = 0, double p1 = 0, int64 t2 = 0, double p2 = 0);

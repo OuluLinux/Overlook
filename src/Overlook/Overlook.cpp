@@ -392,12 +392,12 @@ void Overlook::InsertMenu(Bar& bar) {
 		b.Add(true, "Gann Fan", [=] { InsertChartObject(OBJ_GANN_FAN); });
 		b.Add(true, "Gann Grid", [=] { InsertChartObject(OBJ_GANN_GRID); });
 	});
-	bar.Sub("Fibonacci", [=](Bar& b) {   // G5c: Retracement live; rest stay stubs
+	bar.Sub("Fibonacci", [=](Bar& b) {   // G5c: entire family live now
 		b.Add(true, "Retracement", [=] { InsertChartObject(OBJ_FIBO_RETRACE); });
-		b.Add(false, "Time Zones", Callback());
-		b.Add(false, "Fan", Callback());
-		b.Add(false, "Arcs", Callback());
-		b.Add(false, "Expansion", Callback());
+		b.Add(true, "Time Zones", [=] { InsertChartObject(OBJ_TIME_ZONES); });
+		b.Add(true, "Fan", [=] { InsertChartObject(OBJ_FIBO_FAN); });
+		b.Add(true, "Arcs", [=] { InsertChartObject(OBJ_FIBO_ARC); });
+		b.Add(true, "Expansion", [=] { InsertChartObject(OBJ_FIBO_EXPANSION); });
 	});
 	bar.Sub("Shapes", [=](Bar& b) {   // G5a: live tier-1 geometry
 		b.Add(true, "Rectangle", [=] { InsertChartObject(OBJ_RECTANGLE); });
@@ -679,9 +679,11 @@ void Overlook::InsertChartObject(int type) {
 	bool two = type == OBJ_TREND || type == OBJ_RAY || type == OBJ_SEGMENT ||
 	             type == OBJ_RECTANGLE || type == OBJ_FIBO_RETRACE ||
 	             type == OBJ_FIBO_CHANNEL || type == OBJ_REGRESSION_CHANNEL ||
-	             type == OBJ_STDDEV_CHANNEL;
+	             type == OBJ_STDDEV_CHANNEL || type == OBJ_FIBO_FAN ||
+	             type == OBJ_FIBO_ARC || type == OBJ_TIME_ZONES;
 	bool three = type == OBJ_TRIANGLE || type == OBJ_ELLIPSE ||
-	             type == OBJ_EQUIDISTANT_CHANNEL;   // a2 sets the channel half-width
+	             type == OBJ_EQUIDISTANT_CHANNEL ||   // a2 sets the channel half-width
+	             type == OBJ_FIBO_EXPANSION;          // a2 is the projection origin
 	if (two || three)
 		ChartObjects::Create(sym, tf, name, type, t, p, t2, p2);
 	else

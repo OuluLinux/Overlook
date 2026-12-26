@@ -1396,7 +1396,13 @@ enum {
 	// are chart-pixel constructs there too, not price/time derivatives):
 	OBJ_GANN_LINE,          // 45-degree line through the pivot anchor
 	OBJ_GANN_FAN,           // the 9 classic Gann slopes radiating from the pivot
-	OBJ_GANN_GRID           // H/V lattice + diagonals anchored at the pivot
+	OBJ_GANN_GRID,          // H/V lattice + diagonals anchored at the pivot
+	// G5c remaining Fibonacci leaves -- geometry interpretations below are
+	// flagged judgments (design tmp/27 S7); none matches a captured MT4 spec:
+	OBJ_FIBO_EXPANSION,     // three anchors: levels r*(a1-a0) projected from a2
+	OBJ_FIBO_FAN,           // pivot + reference swing; ratio-scaled slope rays
+	OBJ_FIBO_ARC,           // concentric quarter-arcs around the pivot anchor
+	OBJ_TIME_ZONES          // recurring duration bands repeated from a1 forward
 };
 // Legacy aliases: v1 declared OBJ_ARROW_BUY/OBJ_ARROW_SELL; those slots never
 // carried data (AddObject was never called pre-G5a), aliases kept so any

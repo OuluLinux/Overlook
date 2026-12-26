@@ -189,6 +189,10 @@ String ObjectTypeName(int type) {
 	case OBJ_GANN_LINE:      return "Gann line";
 	case OBJ_GANN_FAN:       return "Gann fan";
 	case OBJ_GANN_GRID:      return "Gann grid";
+	case OBJ_FIBO_EXPANSION: return "Fibonacci expansion";
+	case OBJ_FIBO_FAN:       return "Fibonacci fan";
+	case OBJ_FIBO_ARC:       return "Fibonacci arc";
+	case OBJ_TIME_ZONES:     return "Time zones";
 	default: return Format("Type %d", type);
 	}
 }

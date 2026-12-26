@@ -361,8 +361,22 @@ static void SeedDemoObjects(Core& top, int sym, int tf, int period) {
 	ChartObjects::Create(sym, tf, "demo_gann_fan", OBJ_GANN_FAN, tg, pg);
 	ChartObjects::Delete(sym, tf, "demo_gann_grid");
 	ChartObjects::Create(sym, tf, "demo_gann_grid", OBJ_GANN_GRID, tg, pg);
+	// G5c remaining Fibonacci leaves -- fan/arcs share the retrace pivot pair,
+	// expansion needs its projection origin a2 past a1, time zones reuse the swing.
+	ChartObjects::Delete(sym, tf, "demo_fibo_fan");
+	ChartObjects::Create(sym, tf, "demo_fibo_fan", OBJ_FIBO_FAN, ta, p_lo, tb, p_hi);
+	ChartObjects::Delete(sym, tf, "demo_fibo_arc");
+	ChartObjects::Create(sym, tf, "demo_fibo_arc", OBJ_FIBO_ARC, ta, p_lo, tb, p_hi);
+	ChartObjects::Delete(sym, tf, "demo_fibo_exp");
+	ChartObjects::Create(sym, tf, "demo_fibo_exp", OBJ_FIBO_EXPANSION, ta, p_lo, tb, p_hi);
+	int64 t4 = tb + (int64)40 * period;
+	ChartObjects::SetDouble(sym, tf, "demo_fibo_exp", ChartObjects::PROP_TIME3, (double)t4);
+	ChartObjects::SetDouble(sym, tf, "demo_fibo_exp", ChartObjects::PROP_PRICE3, p_hi);
+	ChartObjects::Delete(sym, tf, "demo_tzones");
+	ChartObjects::Create(sym, tf, "demo_tzones", OBJ_TIME_ZONES, ta, p_lo, tb, p_hi);
 	Cout() << "demo objects seeded: demo_fibo " << FormatDoubleFix(p_hi, 5)
-	       << ".." << FormatDoubleFix(p_lo, 5) << " + demo_trend + 4 channels + 3 gann\n";
+	       << ".." << FormatDoubleFix(p_lo, 5)
+	       << " + trend + 4 channels + 3 gann + fibo remainder\n";
 }
 
 static void PrintUsage() {

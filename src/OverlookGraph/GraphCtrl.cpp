@@ -1216,8 +1216,101 @@ void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
 		}
 		break;
 	}
+	// ---- G5c remaining Fibonacci leaves --------------------------------------
+	case OBJ_FIBO_EXPANSION: {
+		// MT4 expansion semantics (judgment, flagged): the a0..a1 swing defines
+		// the impulse vector; levels project FROM a2 along that same price delta.
+		// Standard extension set -- internal targets 1.0/1.27/1.618 plus the
+		// 2.618 runner and the -0.27/-0.618 pullback shelf below the origin.
+		static const double EX[7] = {-0.618, -0.27, 0.0, 1.0, 1.27, 1.618, 2.618};
+		double dp = co.a1.price - co.a0.price;               // impulse magnitude
+		int lx = Upp::max(Upp::max(XAt(co.a0.time), XAt(co.a1.time)), XAt(co.a2.time));
+		if (lx < r.left) lx = r.left;
+		for(int k = 0; k < 7; k++) {
+			double pr = co.a2.price + EX[k] * dp;
+			int ly = YAt(pr);
+			d.DrawLine(lx, ly, r.right, ly, wdt, pen);
+			String cap = Format("%0.3f", EX[k]) + "  " + FormatDoubleFix(pr, 5);
+			WString wt(cap);
+			d.DrawText(r.right - 160, ly - fonth - 2, wt, StdFont(), pen);
+		}
+		// Impulse segment itself so the operator sees the defining swing.
+		d.DrawLine(XAt(co.a0.time), YAt(co.a0.price), XAt(co.a1.time), YAt(co.a1.price),
+		         wdt, pen);
+		break;
+	}
+	case OBJ_FIBO_FAN: {
+		// Fan rays from the pivot a0 whose pixel slopes are the classic ratios of
+		// the reference swing's screen slope (a0->a1). Degenerate vertical/horizontal
+		// references refuse cleanly instead of dividing by zero. Ratios extend past
+		// the pane edge via ClipLineSeg (same clipper the gann family uses).
+		int px = ObjX(co.a0.time), py = ObjY(co.a0.price);
+		int qx = ObjX(co.a1.time), qy = ObjY(co.a1.price);
+		if (qx == px || qy == py) break;                     // no usable slope
+		double base = (double)(qy - py) / (double)(qx - px); // reference screen slope
+		static const double FR[4] = {0.382, 0.5, 0.618, 0.764};
+		for(int k = 0; k < 4; k++) {
+			int ax, ay, bx2, by2;
+			if (ClipLineSeg(px, py, 1.0, base * FR[k], r, ax, ay, bx2, by2))
+				d.DrawLine(ax, ay, bx2, by2, wdt, pen);
+		}
+		d.DrawLine(px, py, qx, qy, wdt, pen);                // reference ray visible
+		break;
+	}
+	case OBJ_FIBO_ARC: {
+		// Concentric quarter-arcs opening rightward around the pivot a0; radii are
+		// the classic retracement ratios times the pivot->reference distance in
+		// PIXELS (MT4 arcs live in chart space; judgment flagged). Polygonized at
+		// 2-degree steps -- this fork's arc ops vary, explicit segments always paint.
+		int px = ObjX(co.a0.time), py = ObjY(co.a0.price);
+		int qx = ObjX(co.a1.time), qy = ObjY(co.a1.price);
+		double rad0 = sqrt((double)((qx - px) * (qx - px) + (qy - py) * (qy - py)));
+		if (rad0 < 4) break;                                 // degenerate radius refuses
+		static const double AR[5] = {0.382, 0.5, 0.618, 0.764, 1.0};
+		for(int k = 0; k < 5; k++) {
+			double rad = rad0 * AR[k];
+			int prevx = 0, prevy = 0;
+			bool first = true;
+			for (int deg = -90; deg <= 90; deg += 2) {       // right-opening sweep
+				double a = deg * 3.14159265358979323846 / 180.0;
+				int cxp = px + (int)(rad * cos(a));
+				int cyp = py + (int)(rad * sin(a));
+				if (!first) d.DrawLine(prevx, prevy, cxp, cyp, wdt, pen);
+				prevx = cxp; prevy = cyp; first = false;
+			}
+		}
+		d.DrawLine(px, py, qx, qy, wdt, pen);                // radius reference visible
+		break;
+	}
+	case OBJ_TIME_ZONES: {
+		// Recurring-duration zones (judgment flagged): the a0..a1 duration T is
+		// projected FORWARD from a1 as consecutive bands, each spanning T with its
+		// first 38.2% filled (the "zone" window); alternation-free plain hatching
+		// keeps it readable without bg colors. Vertical separators mark boundaries.
+		int64 T = co.a1.time - co.a0.time;
+		if (T <= 0) break;                                   // backwards/reflex refs refuse
+		int x1 = ObjX(co.a1.time);
+		for(int k = 1; k <= 8; k++) {
+			int64 zs = co.a1.time + (int64)k * T;            // zone start
+			int64 ze = zs + (int64)(0.382 * (double)T);      // zone end (filled part)
+			int zx0 = ObjX(zs), zx1 = ObjX(zs + T), zf = ObjX(ze);
+			if (zx1 < r.left || zx0 > r.right) continue;     // fully off-pane: skip
+			zx0 = Upp::max(zx0, r.left); zx1 = Upp::min(zx1, r.right);
+			d.DrawLine(zx0, r.top, zx0, r.bottom, wdt, pen); // band boundary
+			d.DrawLine(zx1, r.top, zx1, r.bottom, wdt, pen);
+			zf = Upp::min(zf, r.right);
+			if (zf > zx0)                                    // filled zone head
+				d.DrawLine(zx0, r.top, zf, r.bottom, wdt * 2, pen);
+			if (k == 1) {                                    // caption on first zone only
+				String cap = "TZ x" + AsString(k);
+				WString wt(cap);
+				d.DrawText(zx0 + 3, r.top + fonth + 2, wt, StdFont(), pen);
+			}
+		}
+		break;
+	}
 	default:
-		break;   // remaining Fibonacci leaves arrive in the last G5c commit
+		break;   // unknown tier-2 values draw nothing
 	}
 
 	// G5b: selection decoration -- hollow squares at the used anchors, drawn in
@@ -1286,10 +1379,11 @@ int GraphCtrl::ObjAnchorPts(const ChartObject& co, Point out[3]) const {
 	case OBJ_TREND: case OBJ_RAY: case OBJ_SEGMENT: case OBJ_RECTANGLE:
 	case OBJ_FIBO_RETRACE: case OBJ_FIBO_CHANNEL:
 	case OBJ_REGRESSION_CHANNEL: case OBJ_STDDEV_CHANNEL:
+	case OBJ_FIBO_FAN: case OBJ_FIBO_ARC: case OBJ_TIME_ZONES:
 		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
 		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
 		return 2;
-	case OBJ_EQUIDISTANT_CHANNEL:
+	case OBJ_EQUIDISTANT_CHANNEL: case OBJ_FIBO_EXPANSION:
 		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
 		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
 		out[2] = Point(ObjX(co.a2.time), ObjY(co.a2.price));
@@ -1422,6 +1516,38 @@ int GraphCtrl::HitObject(Point p, int& anchor_out) {
 			double nx = pts[2].x - mx, ny = pts[2].y - my;
 			double halfw = sqrt(nx * nx + ny * ny) + 20.0;
 			if (DistSegSq(p, pts[0], pts[1]) <= halfw * halfw) return i;
+			break;
+		}
+		case OBJ_FIBO_EXPANSION: {
+			// Level-field region like retracement: right of the leftmost anchor,
+			// vertically bounded by the projected extreme levels (-0.618..+2.618 of
+			// the impulse measured from a2 -- compute both ends).
+			double dp = co.a1.price - co.a0.price;
+			double plo = Upp::min(co.a2.price - 0.618 * dp, co.a2.price + 2.618 * dp);
+			double phi = Upp::max(co.a2.price - 0.618 * dp, co.a2.price + 2.618 * dp);
+			int L = Upp::min(Upp::min(pts[0].x, pts[1].x), pts[2].x);
+			int yT = ObjY(phi) - TH, yB = ObjY(plo) + TH;
+			if (p.x >= L && p.x <= r.right && p.y >= yT && p.y <= yB) return i;
+			break;
+		}
+		case OBJ_FIBO_FAN: case OBJ_FIBO_ARC: {
+			// Fan/arc bodies = generous disk around the pivot (the rays sweep far
+			// but clicking deep inside the fan should still select it).
+			int dx2 = p.x - pts[0].x, dy2 = p.y - pts[0].y;
+			if (dx2 * dx2 + dy2 * dy2 <= 60 * 60) return i;
+			break;
+		}
+		case OBJ_TIME_ZONES: {
+			// Any painted zone band column selects the object.
+			int64 T = co.a1.time - co.a0.time;
+			if (T > 0) {
+				int64 t; double pv;
+				ScreenToAnchor(p, t, pv);
+				if (t >= co.a1.time) {
+					int64 off = (t - co.a1.time) % T;
+					if (off >= 0 && off <= (int64)(0.382 * (double)T)) return i;
+				}
+			}
 			break;
 		}
 		default:

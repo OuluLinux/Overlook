@@ -351,8 +351,18 @@ static void SeedDemoObjects(Core& top, int sym, int tf, int period) {
 	double pm = (p_lo + p_hi) / 2;
 	ChartObjects::SetDouble(sym, tf, "demo_chan_eq", ChartObjects::PROP_TIME3, (double)tm);
 	ChartObjects::SetDouble(sym, tf, "demo_chan_eq", ChartObjects::PROP_PRICE3, pm * 1.01);
+	// G5c gann group -- single-pivot family; pivot at the mid-swing point so all
+	// three lattices radiate over the painted window.
+	int64 tg = ref - (int64)120 * period;
+	double pg = (p_hi + p_lo) / 2;
+	ChartObjects::Delete(sym, tf, "demo_gann_line");
+	ChartObjects::Create(sym, tf, "demo_gann_line", OBJ_GANN_LINE, tg, pg);
+	ChartObjects::Delete(sym, tf, "demo_gann_fan");
+	ChartObjects::Create(sym, tf, "demo_gann_fan", OBJ_GANN_FAN, tg, pg);
+	ChartObjects::Delete(sym, tf, "demo_gann_grid");
+	ChartObjects::Create(sym, tf, "demo_gann_grid", OBJ_GANN_GRID, tg, pg);
 	Cout() << "demo objects seeded: demo_fibo " << FormatDoubleFix(p_hi, 5)
-	       << ".." << FormatDoubleFix(p_lo, 5) << " + demo_trend + 4 channels\n";
+	       << ".." << FormatDoubleFix(p_lo, 5) << " + demo_trend + 4 channels + 3 gann\n";
 }
 
 static void PrintUsage() {

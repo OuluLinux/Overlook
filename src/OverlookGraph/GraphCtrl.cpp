@@ -831,6 +831,40 @@ static void ExtendAway(int& ex, int& ey, int ax, int ay, const Rect& clip) {
 	}
 }
 
+// ---- G5c Gann pixel-space helpers --------------------------------------------
+// Gann geometry is defined in SCREEN pixels (MT4-faithful: the angle set belongs
+// to the chart surface, not to price/time axes). Infinite lines are drawn as
+// clipped segments: parametric slab test against the pane rect, direction vector
+// need not be normalized (only its RATIO matters), axis-parallel dirs safe.
+// Returns false when the line misses the rect entirely.
+static bool ClipLineSeg(int px, int py, double vx, double vy, const Rect& rc,
+                        int& x0, int& y0, int& x1, int& y1) {
+	double tmin = -DBL_MAX, tmax = DBL_MAX;
+	// X slab
+	if (vx == 0) {
+		if (px < rc.left || px > rc.right) return false;
+	} else {
+		double ta = (rc.left - px) / vx, tb = (rc.right - px) / vx;
+		if (ta > tb) { double tmp = ta; ta = tb; tb = tmp; }
+		if (ta > tmin) tmin = ta;
+		if (tb < tmax) tmax = tb;
+	}
+	// Y slab
+	if (vy == 0) {
+		if (py < rc.top || py > rc.bottom) return false;
+	} else {
+		double ta = (rc.top - py) / vy, tb = (rc.bottom - py) / vy;
+		if (ta > tb) { double tmp = ta; ta = tb; tb = tmp; }
+		if (ta > tmin) tmin = ta;
+		if (tb < tmax) tmax = tb;
+	}
+	if (tmax < tmin || tmax < 0) return false;      // behind viewer or no overlap
+	if (tmin < 0) tmin = 0;                          // clamp entry to the pivot side
+	x0 = px + (int)(tmin * vx); y0 = py + (int)(tmin * vy);
+	x1 = px + (int)(tmax * vx); y1 = py + (int)(tmax * vy);
+	return true;
+}
+
 void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
 	if (!co.show || !chart) return;
 	obj_period_sec = Upp::max(1, cont.GetSecondPeriod());   // refresh synthetic-time input
@@ -1116,8 +1150,74 @@ void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
 		d.DrawLine(x0, y0, x1, y1, wdt, pen);              // midline visible
 		break;
 	}
+	// ---- G5c Gann group ------------------------------------------------------
+	// All three leaves pivot on a0 alone (MT4: single-click family) and live in
+	// SCREEN-pixel space -- zooming changes the price/time scale but not the
+	// drawn angles, exactly like MT4's angle tools.
+	case OBJ_GANN_LINE: {
+		// The 1:1 diagonal through the pivot: direction (1,1) spans down-right /
+		// up-left as one infinite line, clipped to the pane. (Judgment: MT4 offers
+		// an angle choice per line; without a props bag the default is the 45deg
+		// staple -- flagged for Seppo.)
+		int px = ObjX(co.a0.time), py = ObjY(co.a0.price);
+		int ax, ay, bx2, by2;
+		if (ClipLineSeg(px, py, 1, 1, r, ax, ay, bx2, by2))
+			d.DrawLine(ax, ay, bx2, by2, wdt, pen);
+		break;
+	}
+	case OBJ_GANN_FAN: {
+		// Classic 9-angle fan radiating from the pivot toward the right edge,
+		// slopes k/8 for k in {1,2,3,4,8,16,32,64,128} would explode past shallow;
+		// MT4's actual fan set is the reciprocal ladder 1:8..8:1 PLUS horizontals.
+		// Chosen set (flagged): the 8 Gann ratios measured against the horizontal,
+		// direction (8,k) and its steep complement (k,8), mirrored above/below so
+		// the fan opens symmetrically -- 16 rays total, all clipped at pane edges.
+		int px = ObjX(co.a0.time), py = ObjY(co.a0.price);
+		static const int GK[8] = {1, 2, 3, 4, 6, 8, 12, 16};   // gentle->steep ladder
+		for(int k = 0; k < 8; k++) {
+			for(int sgn = -1; sgn <= 1; sgn += 2) {            // above + below pivot
+				int ax, ay, bx2, by2;
+				if (ClipLineSeg(px, py, 8.0, sgn * GK[k], r, ax, ay, bx2, by2))
+					d.DrawLine(ax, ay, bx2, by2, wdt, pen);    // slope k/8 form
+				if (ClipLineSeg(px, py, (double)GK[k], sgn * 8.0, r, ax, ay, bx2, by2))
+					d.DrawLine(ax, ay, bx2, by2, wdt, pen);    // steep complement
+			}
+		}
+		break;
+	}
+	case OBJ_GANN_GRID: {
+		// Lattice anchored at the pivot: verticals+horizontals every `grid` px
+		// across the pane, plus BOTH 45-degree diagonals through the pivot with
+		// parallel copies stepped by `grid` px of intercept (a diamond lattice --
+		// MT4's grid look). Every member goes through the same ClipLineSeg.
+		int px = ObjX(co.a0.time), py = ObjY(co.a0.price);
+		int ax, ay, bx2, by2;
+		// Axis-parallel families (vertical at px; horizontals stepping up/down).
+		if (ClipLineSeg(px, py, 0, 1, r, ax, ay, bx2, by2))
+			d.DrawLine(ax, ay, bx2, by2, wdt, pen);
+		for (int yy = py + grid; yy <= r.bottom; yy += grid)
+			if (ClipLineSeg(px, yy, 1, 0, r, ax, ay, bx2, by2))
+				d.DrawLine(ax, ay, bx2, by2, wdt, pen);
+		for (int yy = py - grid; yy >= r.top; yy -= grid)
+			if (ClipLineSeg(px, yy, 1, 0, r, ax, ay, bx2, by2))
+				d.DrawLine(ax, ay, bx2, by2, wdt, pen);
+		// Diagonal families: slope +1 and -1 through the pivot, then parallel
+		// copies offset by multiples of grid*sqrt(2) ALONG THE NORMAL -- which in
+		// intercept terms is just shifting the start point along x by grid steps
+		// (for 45deg lines a pure-x shift moves the line grid px perpendicular-ish;
+		// exact-perpendicular would need /sqrt(2) scaling -- visual parity chosen).
+		for (int sx = 0; sx <= Upp::max(r.GetWidth(), r.GetHeight()) + grid; sx += grid) {
+			for (int sgn = -1; sgn <= 1; sgn += 2) {
+				if (ClipLineSeg(px + sgn * sx, py, 1, 1, r, ax, ay, bx2, by2))
+					d.DrawLine(ax, ay, bx2, by2, wdt, pen);
+				if (ClipLineSeg(px + sgn * sx, py, 1, -1, r, ax, ay, bx2, by2))
+					d.DrawLine(ax, ay, bx2, by2, wdt, pen);
+			}
+		}
+		break;
+	}
 	default:
-		break;   // Gann + remaining Fibonacci leaves arrive in later G5c commits
+		break;   // remaining Fibonacci leaves arrive in the last G5c commit
 	}
 
 	// G5b: selection decoration -- hollow squares at the used anchors, drawn in
@@ -1281,6 +1381,9 @@ int GraphCtrl::HitObject(Point p, int& anchor_out) {
 		case OBJ_ARROW_UP: case OBJ_ARROW_DOWN:
 		case OBJ_MARK_THUMBS_UP: case OBJ_MARK_THUMBS_DOWN:
 		case OBJ_MARK_STOP: case OBJ_MARK_CHECK:
+		case OBJ_GANN_LINE: case OBJ_GANN_FAN: case OBJ_GANN_GRID:
+			// Gann families pivot on the single anchor -- grab radius around it
+			// (the radiating lines are decoration, not separate grab targets).
 			if (Upp::abs(p.x - pts[0].x) <= 9 && Upp::abs(p.y - pts[0].y) <= 9) return i;
 			break;
 		case OBJ_PRICE_LABEL_LEFT: case OBJ_PRICE_LABEL_RIGHT: {

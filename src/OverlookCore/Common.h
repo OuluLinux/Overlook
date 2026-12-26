@@ -1390,8 +1390,13 @@ enum {
 	                            // over the anchor span, guard-disciplined data reads
 	OBJ_EQUIDISTANT_CHANNEL,   // Channels>Equidistant: midline a0..a1 + two parallels
 	                            // offset by a2's deviation from the midline
-	OBJ_STDDEV_CHANNEL         // Channels>Standard Deviation: regression +/- 1 sigma
-	                            // bands (single-band pair; level count is a judgment)
+	OBJ_STDDEV_CHANNEL,     // Channels>Standard Deviation: regression +/- 1 sigma
+	                        // bands (single-band pair; level count is a judgment)
+	// G5c Gann group -- pixel-space angle geometry (MT4-faithful: Gann angles
+	// are chart-pixel constructs there too, not price/time derivatives):
+	OBJ_GANN_LINE,          // 45-degree line through the pivot anchor
+	OBJ_GANN_FAN,           // the 9 classic Gann slopes radiating from the pivot
+	OBJ_GANN_GRID           // H/V lattice + diagonals anchored at the pivot
 };
 // Legacy aliases: v1 declared OBJ_ARROW_BUY/OBJ_ARROW_SELL; those slots never
 // carried data (AddObject was never called pre-G5a), aliases kept so any

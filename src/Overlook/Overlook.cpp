@@ -387,10 +387,10 @@ void Overlook::InsertMenu(Bar& bar) {
 		b.Add(true, "Equidistant", [=] { InsertChartObject(OBJ_EQUIDISTANT_CHANNEL); });
 		b.Add(true, "Standard Deviation", [=] { InsertChartObject(OBJ_STDDEV_CHANNEL); });
 	});
-	bar.Sub("Gann", [](Bar& b) {
-		b.Add(false, "Gann Line", Callback());
-		b.Add(false, "Gann Fan", Callback());
-		b.Add(false, "Gann Grid", Callback());
+	bar.Sub("Gann", [=](Bar& b) {   // G5c: gann group live (single-pivot family)
+		b.Add(true, "Gann Line", [=] { InsertChartObject(OBJ_GANN_LINE); });
+		b.Add(true, "Gann Fan", [=] { InsertChartObject(OBJ_GANN_FAN); });
+		b.Add(true, "Gann Grid", [=] { InsertChartObject(OBJ_GANN_GRID); });
 	});
 	bar.Sub("Fibonacci", [=](Bar& b) {   // G5c: Retracement live; rest stay stubs
 		b.Add(true, "Retracement", [=] { InsertChartObject(OBJ_FIBO_RETRACE); });

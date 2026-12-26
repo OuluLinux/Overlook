@@ -186,6 +186,9 @@ String ObjectTypeName(int type) {
 	case OBJ_REGRESSION_CHANNEL: return "Regression channel";
 	case OBJ_EQUIDISTANT_CHANNEL: return "Equidistant channel";
 	case OBJ_STDDEV_CHANNEL: return "StdDev channel";
+	case OBJ_GANN_LINE:      return "Gann line";
+	case OBJ_GANN_FAN:       return "Gann fan";
+	case OBJ_GANN_GRID:      return "Gann grid";
 	default: return Format("Type %d", type);
 	}
 }

@@ -344,6 +344,30 @@ void CoreIO::Get(Stream& in, const String& dir, int subcore_id) {
 			buf.cache_file = file;
 			FileIn probe(file);
 			int count = probe.IsOpen() ? (int)(probe.GetSize() / sizeof(double)) : 0;
+			// Storage-v2 task 037 ROOT CAUSE FIX (Seppo 2026-12-26): V2 stores
+			// are COMPRESSED variable-length blobs -- file_size/8 there is pure
+			// fiction, yet it was stamped as the metadata truth of every evicted
+			// buffer ("metadata truth for GetCount while evicted" above). Observed
+			// on an imported EURUSD M15 core: all five V2 columns hold 24996 rows
+			// on disk (sidecar + ZCOD header agree) while the stale formula claimed
+			// 3730/3635/3639/391/396 from byte sizes -- exactly filesize/8 each.
+			// Consumers reading the ragged totals indexed past short buffers, hit
+			// page-in refusals and painted stale/uninit doubles as wild wicks.
+			// Take the authoritative sidecar total instead; on an unreadable
+			// sidecar keep ZERO (an absent truth beats a fictional one). Fixed-width
+			// legacy files keep the size/8 derivation -- there it IS the row count.
+			if (HasV2Index(file)) {
+				int64 scale;
+				Vector<V2IdxEntry> entries;
+				if (LoadV2Index(V2IndexPathOf(file), scale, entries)) {
+					long long t = V2IndexTotalRows(entries);
+					count = (t > 0 && t < INT_MAX) ? (int)t : 0;
+				}
+				else {
+					count = 0;
+					ReleaseLog("CORELOAD refuse-fictional-count sidecar unreadable file=" + file);
+				}
+			}
 			buf.cached_rows = count;
 			buf.win_base = 0;
 			buf.mode = Buffer::ModeEvicted;

@@ -111,7 +111,12 @@ struct LoaderWindow : public TopWindow {
 			// (-import still forces its own exit inside the engine.)
 			String err = BootAndRunPhases(cli_stages, *ba_ptr);
 			if (!err.IsEmpty()) {
-				PromptOK(err);
+				// Same automation gate as the catch-alls below: an unattended
+				// run must not stall on this modal box waiting for a click.
+				if (sNoAskDialogs)
+					Cerr() << "boot_exc(nodialog): " << err << "\n";
+				else
+					PromptOK(err);
 				fail = true;
 			}
 			else if (cli_stages)

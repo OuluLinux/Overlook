@@ -182,6 +182,10 @@ String ObjectTypeName(int type) {
 	case OBJ_PRICE_LABEL_LEFT: return "Price label left";
 	case OBJ_PRICE_LABEL_RIGHT:return "Price label right";
 	case OBJ_FIBO_RETRACE:   return "Fibonacci retracement";
+	case OBJ_FIBO_CHANNEL:   return "Fibonacci channel";
+	case OBJ_REGRESSION_CHANNEL: return "Regression channel";
+	case OBJ_EQUIDISTANT_CHANNEL: return "Equidistant channel";
+	case OBJ_STDDEV_CHANNEL: return "StdDev channel";
 	default: return Format("Type %d", type);
 	}
 }

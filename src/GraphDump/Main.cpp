@@ -335,8 +335,24 @@ static void SeedDemoObjects(Core& top, int sym, int tf, int period) {
 	ChartObjects::Create(sym, tf, "demo_fibo", OBJ_FIBO_RETRACE, ta, p_hi, tb, p_lo);
 	ChartObjects::Delete(sym, tf, "demo_trend");
 	ChartObjects::Create(sym, tf, "demo_trend", OBJ_TREND, ta, p_lo, tb, p_hi);
+	// G5c channels group -- one instance per leaf so the trace/stats census
+	// proves every new paint branch contributes primitives off-screen. Anchors
+	// mirror the retrace swing (same real window); equidistant gets its third
+	// anchor as a perpendicular offset from the midline midpoint.
+	ChartObjects::Delete(sym, tf, "demo_chan_fibo");
+	ChartObjects::Create(sym, tf, "demo_chan_fibo", OBJ_FIBO_CHANNEL, ta, p_lo, tb, p_hi);
+	ChartObjects::Delete(sym, tf, "demo_chan_lr");
+	ChartObjects::Create(sym, tf, "demo_chan_lr", OBJ_REGRESSION_CHANNEL, ta, p_lo, tb, p_hi);
+	ChartObjects::Delete(sym, tf, "demo_chan_sd");
+	ChartObjects::Create(sym, tf, "demo_chan_sd", OBJ_STDDEV_CHANNEL, ta, p_lo, tb, p_hi);
+	ChartObjects::Delete(sym, tf, "demo_chan_eq");
+	ChartObjects::Create(sym, tf, "demo_chan_eq", OBJ_EQUIDISTANT_CHANNEL, ta, p_lo, tb, p_hi);
+	int64 tm = (ta + tb) / 2;
+	double pm = (p_lo + p_hi) / 2;
+	ChartObjects::SetDouble(sym, tf, "demo_chan_eq", ChartObjects::PROP_TIME3, (double)tm);
+	ChartObjects::SetDouble(sym, tf, "demo_chan_eq", ChartObjects::PROP_PRICE3, pm * 1.01);
 	Cout() << "demo objects seeded: demo_fibo " << FormatDoubleFix(p_hi, 5)
-	       << ".." << FormatDoubleFix(p_lo, 5) << " + demo_trend\n";
+	       << ".." << FormatDoubleFix(p_lo, 5) << " + demo_trend + 4 channels\n";
 }
 
 static void PrintUsage() {

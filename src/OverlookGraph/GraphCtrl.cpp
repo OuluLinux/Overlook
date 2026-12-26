@@ -11,6 +11,7 @@
 #include "ChartObjects.h"
 #include "GraphCtrl.h"
 #include "Chart.h"   // chart-> member access needs the complete type (was via Overlook.h pre-split)
+#include <math.h>    // sqrt for G5c channel geometry (this fork's Upp has no sqrt wrapper)
 
 namespace Overlook {
 
@@ -979,8 +980,144 @@ void GraphCtrl::DrawObject(Draw& d, Core& cont, const ChartObject& co) {
 		}
 		break;
 	}
+	// ---- G5c channels group -------------------------------------------------
+	// Shared idiom for every channel leaf: compute a slope/intercept relationship
+	// (in PRICE PER BAR-COLUMN units), then evaluate it at the two screen columns
+	// bounding the pane so each line spans left edge..right edge regardless of
+	// where the anchors sit. colToX is inverted straight from ObjX's own formula
+	// (col = count+shift-1-(d/period)) so paint and hit-test cannot disagree.
+	case OBJ_FIBO_CHANNEL: {
+		// Judgment reading of MT4 "Fibonacci" channel (design tmp/27 S6 flag):
+		// the trend base through a0..a1 plus parallel copies offset VERTICALLY by
+		// the swing height |p1-p0| above and below -- a symmetric band whose width
+		// equals the defining swing. Flagged for Seppo review against live MT4.
+		int x0 = XAt(co.a0.time), y0 = YAt(co.a0.price);
+		int x1 = XAt(co.a1.time), y1 = YAt(co.a1.price);
+		d.DrawLine(x0, y0, x1, y1, wdt, pen);              // the trend base itself
+		double dpix = (double)(y1 - y0) / (double)(x1 - x0 ? x1 - x0 : 1); // dy/dx
+		for(int k = -1; k <= 1; k += 2) {                  // upper + lower copies
+			int oy = Upp::clamp((int)((double)y0 + k * Upp::abs(y1 - y0)),
+			                    r.top - 200000, r.bottom + 200000);
+			// walk the copy across the full pane using the SAME screen slope
+			int ly = oy + (int)(dpix * (double)(r.left - x0));
+			int ry = oy + (int)(dpix * (double)(r.right - x0));
+			d.DrawLine(r.left, ly, r.right, ry, wdt, pen);
+		}
+		break;
+	}
+	case OBJ_REGRESSION_CHANNEL:
+	case OBJ_STDDEV_CHANNEL: {
+		// Least-squares fit of a TYPICAL price ((o+h+l)/3 -- cores here carry no
+		// close column; deviation flagged) over the anchor span, mapped to buffer
+		// rows through the synthetic-time model. Every row passes the task-037
+		// guard pair BEFORE any GetBufferValue touches it (unbacked pos refused,
+		// values PriceOK-checked) -- the regression must not ingest stale-page-in
+		// garbage or the fit line paints wild across the pane.
+		int period = obj_period_sec > 0 ? obj_period_sec : 60;
+		int ba = ObjectsBarsFromLatest(co.a0.time, period);
+		int bb = ObjectsBarsFromLatest(co.a1.time, period);
+		if (ba > bb) { int tmpv = ba; ba = bb; bb = tmpv; }  // ba = newer end (small bfl)
+		// Resident row window [jA..jB]: every price buffer clamped to its OWN
+		// count (per-buffer counts differ on imported cores -- task 037 lesson);
+		// row index grows with bar age, so the newer anchor maps to the LARGER row.
+		int nres = Upp::min(cont.GetBuffer(0).GetCount(),
+		             Upp::min(cont.GetBuffer(1).GetCount(), cont.GetBuffer(2).GetCount()));
+		int jA = Upp::max(0, nres - 1 - bb);
+		int jB = Upp::min(nres - 1, nres - 1 - ba);
+		double sx = 0, sy = 0, sxy = 0, sxx = 0;
+		int cnt = 0;
+		for (int pos = jA; pos <= jB && pos >= 0; pos++) {
+			if (GraphUnbackedRow(cont, pos)) continue;     // lazy-unpromoted: skip
+			double o = cont.GetBufferValue(0, pos);
+			double l = cont.GetBufferValue(1, pos);
+			double h = cont.GetBufferValue(2, pos);
+			if (!PriceOK(o) || !PriceOK(l) || !PriceOK(h)) continue;
+			double tp = (o + h + l) / 3.0;                 // typical-price proxy
+			double x = (double)pos;
+			sx += x; sy += tp; sxy += x * tp; sxx += x * x;
+			cnt++;
+		}
+		if (cnt >= 8) {                                    // degenerate fits refused
+			double den = cnt * sxx - sx * sx;
+			if (den != 0) {
+				double slope = (cnt * sxy - sx * sy) / den;      // price per row index
+				double icept = (sy - slope * sx) / cnt;
+				// Residual sigma for the StdDev variant.
+				double sse = 0;
+				if (co.type == OBJ_STDDEV_CHANNEL) {
+					for (int pos = jA; pos <= jB && pos >= 0; pos++) {
+						if (GraphUnbackedRow(cont, pos)) continue;
+						double o = cont.GetBufferValue(0, pos);
+						double l = cont.GetBufferValue(1, pos);
+						double h = cont.GetBufferValue(2, pos);
+						if (!PriceOK(o) || !PriceOK(l) || !PriceOK(h)) continue;
+						double e = (o + h + l) / 3.0 - (icept + slope * (double)pos);
+						sse += e * e;
+					}
+				}
+				double sigma = co.type == OBJ_STDDEV_CHANNEL && cnt > 2
+				             ? sqrt(sse / (cnt - 2)) : 0.0;
+				// Row index <-> screen column: ObjX uses col=count+shift-1-(t-based);
+				// data rows increase with age exactly like decreasing col, so pin the
+				// mapping on the newest resident row (index nres-1 = newest painted col).
+				auto priceAtCol = [&](int col) {
+					int row = (nres - 1) - (count + shift - 1 - col);
+					return icept + slope * (double)row;
+				};
+				// Evaluate the fit at both pane-edge columns via priceAtCol.
+				int colL = (int)((r.left - border) / div - 0.5);
+				int colR = (int)((r.right - border) / div - 0.5);
+				int plY = ObjY(priceAtCol(colL)), prY = ObjY(priceAtCol(colR));
+				d.DrawLine(r.left, plY, r.right, prY, wdt, pen);   // fit center line
+				if (sigma > 0) {                                   // +/- 1-sigma bands
+					Color band = ObjColor(co.bg >= 0 ? co.bg : co.clr, chart->theme.foreground);
+					int bu = ObjY(priceAtCol(colL) + sigma), bv = ObjY(priceAtCol(colR) + sigma);
+					d.DrawLine(r.left, bu, r.right, bv, wdt, band);
+					bu = ObjY(priceAtCol(colL) - sigma); bv = ObjY(priceAtCol(colR) - sigma);
+					d.DrawLine(r.left, bu, r.right, bv, wdt, band);
+				}
+			}
+		}
+		break;
+	}
+	case OBJ_EQUIDISTANT_CHANNEL: {
+		// Midline through a0..a1 extended across the pane; a2 sets the half-width
+		// as its vertical deviation from that midline (evaluated at a2's own time
+		// column), mirrored to both sides. Three draggable anchors ride the G5b
+		// handle machinery unchanged.
+		int x0 = XAt(co.a0.time), y0 = YAt(co.a0.price);
+		int x1 = XAt(co.a1.time), y1 = YAt(co.a1.price);
+		int x2 = XAt(co.a2.time), y2 = YAt(co.a2.price);
+		double dx = (double)(x1 - x0), dy = (double)(y1 - y0);
+		double len2 = dx * dx + dy * dy;
+		// Signed perpendicular offset of a2 from the midline, measured along the
+		// line's normal (dy,-dx)/|.| -- robust for near-vertical swings too.
+		double off = 0;
+		if (len2 > 1e-9) {
+			double nx = dy / sqrt(len2), ny = -dx / sqrt(len2);
+			off = (double)(x2 - x0) * nx + (double)(y2 - y0) * ny;
+		}
+		// Normalize the direction vector so both parallels use one step scale.
+		// (named dblen, NOT L -- 'L' collides with a macro on this toolchain.)
+		double dblen = sqrt(len2);
+		if (dblen > 1e-9 && off != 0) {
+			double ux = dx / dblen, uy = dy / dblen;         // unit direction (px)
+			double nx2 = uy, ny2 = -ux;                    // unit normal (px)
+			// Span generously past the pane edges; Draw clips to the image canvas.
+			// (named reach, NOT 'far' -- BazaarCore's GeomExt.h #defines 'far' away.)
+			double reach = 100000.0;
+			for(int k = -1; k <= 1; k += 2) {
+				double cx = (x0 + x1) / 2.0 + k * off * nx2;
+				double cy = (y0 + y1) / 2.0 + k * off * ny2;
+				d.DrawLine((int)(cx - reach * ux), (int)(cy - reach * uy),
+				           (int)(cx + reach * ux), (int)(cy + reach * uy), wdt, pen);
+			}
+		}
+		d.DrawLine(x0, y0, x1, y1, wdt, pen);              // midline visible
+		break;
+	}
 	default:
-		break;   // further tier-2 families arrive in later G5c commits
+		break;   // Gann + remaining Fibonacci leaves arrive in later G5c commits
 	}
 
 	// G5b: selection decoration -- hollow squares at the used anchors, drawn in
@@ -1047,10 +1184,16 @@ int GraphCtrl::ObjAnchorPts(const ChartObject& co, Point out[3]) const {
 		out[0] = Point((r.left + r.right) / 2, ObjY(co.a0.price));
 		return 1;
 	case OBJ_TREND: case OBJ_RAY: case OBJ_SEGMENT: case OBJ_RECTANGLE:
-	case OBJ_FIBO_RETRACE:
+	case OBJ_FIBO_RETRACE: case OBJ_FIBO_CHANNEL:
+	case OBJ_REGRESSION_CHANNEL: case OBJ_STDDEV_CHANNEL:
 		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
 		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
 		return 2;
+	case OBJ_EQUIDISTANT_CHANNEL:
+		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
+		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
+		out[2] = Point(ObjX(co.a2.time), ObjY(co.a2.price));
+		return 3;
 	case OBJ_TRIANGLE: case OBJ_ELLIPSE:
 		out[0] = Point(ObjX(co.a0.time), ObjY(co.a0.price));
 		out[1] = Point(ObjX(co.a1.time), ObjY(co.a1.price));
@@ -1158,6 +1301,24 @@ int GraphCtrl::HitObject(Point p, int& anchor_out) {
 			double phi = Upp::max(co.a0.price, co.a1.price);
 			int yT = ObjY(phi) - TH, yB = ObjY(plo) + TH;
 			if (p.x >= L && p.x <= r.right && p.y >= yT && p.y <= yB) return i;
+			break;
+		}
+		case OBJ_FIBO_CHANNEL: case OBJ_REGRESSION_CHANNEL: case OBJ_STDDEV_CHANNEL: {
+			// Channel bodies = band around the a0..a1 base line: test distance to
+			// the base segment inflated by the band half-height in px (swing height
+			// for fibo-channel; +/-1 sigma approximated by half the swing here --
+			// exact sigma lives in paint space only). Anchors remain the precise grab.
+			double dseg = DistSegSq(p, pts[0], pts[1]);
+			double halfband = (double)Upp::abs(pts[1].y - pts[0].y) + 20.0;
+			if (dseg <= halfband * halfband) return i;
+			break;
+		}
+		case OBJ_EQUIDISTANT_CHANNEL: {
+			// Same band idiom over the midline, width set by a2's deviation.
+			double mx = (pts[0].x + pts[1].x) / 2.0, my = (pts[0].y + pts[1].y) / 2.0;
+			double nx = pts[2].x - mx, ny = pts[2].y - my;
+			double halfw = sqrt(nx * nx + ny * ny) + 20.0;
+			if (DistSegSq(p, pts[0], pts[1]) <= halfw * halfw) return i;
 			break;
 		}
 		default:

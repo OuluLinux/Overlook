@@ -381,11 +381,11 @@ void Overlook::InsertMenu(Bar& bar) {
 	});
 	// Tier-2 derived families stay DISABLED/inert until G5c (design tmp/27 S6):
 	// their geometry is computed from base anchors and needs its own paint work.
-	bar.Sub("Channels", [](Bar& b) {
-		b.Add(false, "Fibonacci", Callback());
-		b.Add(false, "Linear Regression", Callback());
-		b.Add(false, "Equidistant", Callback());
-		b.Add(false, "Standard Deviation", Callback());
+	bar.Sub("Channels", [=](Bar& b) {   // G5c: channels group live (one OBJ per leaf)
+		b.Add(true, "Fibonacci", [=] { InsertChartObject(OBJ_FIBO_CHANNEL); });
+		b.Add(true, "Linear Regression", [=] { InsertChartObject(OBJ_REGRESSION_CHANNEL); });
+		b.Add(true, "Equidistant", [=] { InsertChartObject(OBJ_EQUIDISTANT_CHANNEL); });
+		b.Add(true, "Standard Deviation", [=] { InsertChartObject(OBJ_STDDEV_CHANNEL); });
 	});
 	bar.Sub("Gann", [](Bar& b) {
 		b.Add(false, "Gann Line", Callback());
@@ -677,8 +677,11 @@ void Overlook::InsertChartObject(int type) {
 
 	int sym = c->GetSymbol(), tf = c->GetTf();
 	bool two = type == OBJ_TREND || type == OBJ_RAY || type == OBJ_SEGMENT ||
-	             type == OBJ_RECTANGLE || type == OBJ_FIBO_RETRACE;
-	bool three = type == OBJ_TRIANGLE || type == OBJ_ELLIPSE;
+	             type == OBJ_RECTANGLE || type == OBJ_FIBO_RETRACE ||
+	             type == OBJ_FIBO_CHANNEL || type == OBJ_REGRESSION_CHANNEL ||
+	             type == OBJ_STDDEV_CHANNEL;
+	bool three = type == OBJ_TRIANGLE || type == OBJ_ELLIPSE ||
+	             type == OBJ_EQUIDISTANT_CHANNEL;   // a2 sets the channel half-width
 	if (two || three)
 		ChartObjects::Create(sym, tf, name, type, t, p, t2, p2);
 	else

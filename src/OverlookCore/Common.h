@@ -1379,7 +1379,19 @@ enum {
 	OBJ_PRICE_LABEL_RIGHT,
 	// Tier 2 (derived families) start here in G5c. Derived geometry is computed
 	// at paint time from the base anchors -- only the base anchors persist.
-	OBJ_FIBO_RETRACE       // MT4-standard retracement levels over an a0..a1 swing
+	OBJ_FIBO_RETRACE,      // MT4-standard retracement levels over an a0..a1 swing
+	// G5c channels group (one value per Insert>Channels leaf -- the design's
+	// shared OBJ_REGRESSION_CHANNEL split into its two menu modes because this
+	// fork's ChartObject carries NO generic props bag (no Map<>), so mode must
+	// be visible in the type itself for persistence + properties dialog):
+	OBJ_FIBO_CHANNEL,          // Channels>Fibonacci: trend base + parallel copies
+	                            // offset by the swing height (judgment; see tmp/27 6e)
+	OBJ_REGRESSION_CHANNEL,    // Channels>Linear Regression: least-squares fit line
+	                            // over the anchor span, guard-disciplined data reads
+	OBJ_EQUIDISTANT_CHANNEL,   // Channels>Equidistant: midline a0..a1 + two parallels
+	                            // offset by a2's deviation from the midline
+	OBJ_STDDEV_CHANNEL         // Channels>Standard Deviation: regression +/- 1 sigma
+	                            // bands (single-band pair; level count is a judgment)
 };
 // Legacy aliases: v1 declared OBJ_ARROW_BUY/OBJ_ARROW_SELL; those slots never
 // carried data (AddObject was never called pre-G5a), aliases kept so any

@@ -21,6 +21,9 @@
 //               before rendering (proves facade -> store -> paint end-to-end;
 //               objects persist to tmp\chart-objects-<sym>-<tf>.obj just like
 //               menu-inserted ones)
+//   --ops F     G5d: headless exercise of the string-keyed MQL binding
+//               dispatcher (every op + typed round-trip + refusals, PASS/FAIL
+//               log; rc=1 on any unexpected verdict)
 //
 // Run from the repo root so tmp\ paths (theme ini, object stores) match the
 // GUI session's. Exit codes: 0 ok, 1 usage/boot/data failure. Teardown follows
@@ -34,6 +37,7 @@
 #include <OverlookCore/DataBridge.h>
 #include <OverlookGraph/ChartTheme.h>
 #include <OverlookGraph/ChartObjects.h>
+#include <OverlookGraph/ObjectBinding.h>   // G5d string-keyed script dispatcher
 #include <OverlookGraph/Chart.h>
 #include <OverlookGraph/GraphCtrl.h>
 #include <Draw/Draw.h>           // pulls in SDraw.h (SImageDraw); never include
@@ -381,26 +385,187 @@ static void SeedDemoObjects(Core& top, int sym, int tf, int period) {
 
 static void PrintUsage() {
 	Cout() << "usage: GraphDump SYM,TF,OUT.png [--log LOG.txt] [--stats STATS.txt]"
-	          " [--size WxH] [--demo]\n"
+	          " [--size WxH] [--demo] [--ops OPS.txt]\n"
 	       << "  SYM,TF   symbol + timeframe (names or ids)\n"
 	       << "  OUT.png  PNG output path\n"
 	       << "  --log    verbose draw-command trace file (one line per primitive)\n"
 	       << "  --stats  machine-readable paint census: counts, colors, bboxes,\n"
 	       << "          out-of-pane anomaly samples, full text inventory\n"
-	       << "  --demo   seed demo_fibo/demo_trend via the facade first\n";
+	       << "  --demo   seed demo_fibo/demo_trend via the facade first\n"
+	       << "  --ops    run the G5d script-binding exercise THROUGH the string-keyed\n"
+	       << "           dispatcher (ObjScriptRun) and log every op + PASS/FAIL to\n"
+	       << "           OPS.txt; leaves the store EMPTY by design (last ops are\n"
+	       << "           deletes) -- do not combine with --demo expectations\n";
+}
+
+// ---- G5d headless exercise ---------------------------------------------------
+// Proves the MQL-facing binding end-to-end WITHOUT the GUI: every operation of
+// the stable string protocol (ObjectBinding.h) gets driven against the real
+// facade -- create across ALL shipped object types (incl. the three G5c
+// groups), typed set/get round-trips, MT4-style OBJPROP_ alias keys, rename
+// uniqueness, malformed-input refusals, enumeration, deletes. Each step logs
+// its operand vector, the boolean verdict, produced result lines and a
+// PASS/FAIL marker against the EXPECTED verdict -- a regression in the
+// dispatcher or facade shows up here before any external script sees it.
+static void OpsStep(FileOut& fo, const Vector<String>& op, bool expect,
+                    int& pass, int& fail) {
+	Vector<String> res;
+	bool ok = ObjScriptRun(op, res);
+	String line;
+	line << (ok == expect ? "[PASS] " : "[FAIL] ");
+	line << "op=" << Join(op, " ");
+	line << " => " << (ok ? "true" : "false");
+	for (int i = 0; i < res.GetCount(); i++)
+		line << " | " << res[i];
+	if (ok == expect) pass++; else fail++;
+	fo << line << "\n";
+	Cout() << line << "\n";
+}
+
+static bool RunOpsExercise(const String& syms, const String& tfs, int period,
+                           const String& path) {
+	FileOut fo(path);
+	if (!fo.IsOpen()) {
+		Cerr() << "cannot open ops file: " << path << "\n";
+		return false;
+	}
+	int pass = 0, fail = 0;
+	fo << "# G5d binding exercise " << syms << "," << tfs
+	   << " period=" << period << "s\n";
+
+	// Anchor epoch: host-clock reference floored to the period boundary, same
+	// synthetic-time model the demo uses (ChartObjects.h provenance caveat).
+	int64 ref = ObjectsRefTime(period);
+	int64 tA = ref - 200 * period;
+	double pLo = 1.10, pHi = 1.20;   // exercise geometry is data-independent
+
+	// --- lifecycle basics ------------------------------------------------------
+	{ Vector<String> o; o.Add("deleteall"); o.Add(syms); o.Add(tfs);
+	  OpsStep(fo, o, true, pass, fail); }
+	{ Vector<String> o; o.Add("total"); o.Add(syms); o.Add(tfs);
+	  OpsStep(fo, o, true, pass, fail); }
+
+	// --- create coverage: EVERY shipped type id, tier-1 through G5c ----------
+	// id numbers are the stable script-facing contract (Common.h enum order);
+	// ObjectTypeName gives the human label for the report line.
+	static const int kTypes[] = {
+		OBJ_VLINE, OBJ_HLINE, OBJ_TREND, OBJ_RAY, OBJ_SEGMENT, OBJ_RECTANGLE,
+		OBJ_TRIANGLE, OBJ_ELLIPSE, OBJ_TEXT, OBJ_ARROW_UP, OBJ_ARROW_DOWN,
+		OBJ_MARK_THUMBS_UP, OBJ_MARK_THUMBS_DOWN, OBJ_MARK_STOP, OBJ_MARK_CHECK,
+		OBJ_PRICE_LABEL_LEFT, OBJ_PRICE_LABEL_RIGHT,
+		OBJ_FIBO_RETRACE,
+		OBJ_FIBO_CHANNEL, OBJ_REGRESSION_CHANNEL, OBJ_EQUIDISTANT_CHANNEL,
+		OBJ_STDDEV_CHANNEL,
+		OBJ_GANN_LINE, OBJ_GANN_FAN, OBJ_GANN_GRID,
+		OBJ_FIBO_EXPANSION, OBJ_FIBO_FAN, OBJ_FIBO_ARC, OBJ_TIME_ZONES
+	};
+	int created = 0;
+	for (int i = 0; i < (int)(sizeof(kTypes)/sizeof(kTypes[0])); i++) {
+		String nm = AsString("ex_") + AsString(i);
+		Vector<String> o;
+		o.Add("create"); o.Add(syms); o.Add(tfs); o.Add(nm);
+		o.Add(AsString((int)kTypes[i]));   // unnamed-enum types need the int cast for AsString
+		o.Add(AsString((long long)tA)); o.Add(AsString(pLo));
+		o.Add(AsString((long long)(tA + 100 * period))); o.Add(AsString(pHi));
+		OpsStep(fo, o, true, pass, fail);
+		created++;
+	}
+	{ Vector<String> o; o.Add("total"); o.Add(syms); o.Add(tfs);
+	  OpsStep(fo, o, true, pass, fail); }
+
+	// --- enumeration by integer index -----------------------------------------
+	for (int i = 0; i < created && i < 3; i++) {
+		Vector<String> o;
+		o.Add("name"); o.Add(syms); o.Add(tfs); o.Add(AsString(i));
+		OpsStep(fo, o, true, pass, fail);
+	}
+
+	// --- typed set/get round-trips (short key AND OBJPROP_ alias) ------------
+	struct PropCase { const char *key; const char *val; };
+	static const PropCase kProps[] = {
+		{ "time1",  "2600000000" },      // > int32 max: proves the double epoch route
+		{ "price1", "1.23456" },
+		{ "color",  "16711680" },        // 0xFF0000 red, exact-int round-trip
+		{ "style",  "2" },
+		{ "width",  "3" },
+		{ "text",   "exercise caption" },
+		{ "show",   "0" },
+		{ "selectable", "0" },
+		{ "objprop_time2", "2700000000" },  // MT4 spelling accepted identically
+		{ "OBJPROP_COLOR_BG", "255" },      // casing folded too
+	};
+	for (int i = 0; i < (int)(sizeof(kProps)/sizeof(kProps[0])); i++) {
+		Vector<String> so;
+		so.Add("set"); so.Add(syms); so.Add(tfs); so.Add("ex_0");
+		so.Add(kProps[i].key); so.Add(kProps[i].val);
+		OpsStep(fo, so, true, pass, fail);
+		Vector<String> go;
+		go.Add("get"); go.Add(syms); go.Add(tfs); go.Add("ex_0");
+		go.Add(kProps[i].key);
+		OpsStep(fo, go, true, pass, fail);
+	}
+
+	// --- rename + uniqueness refusal ------------------------------------------
+	{ Vector<String> o;
+	  o.Add("set"); o.Add(syms); o.Add(tfs); o.Add("ex_1");
+	  o.Add("name"); o.Add("renamed_one");
+	  OpsStep(fo, o, true, pass, fail); }
+	{ Vector<String> o;   // collision: renaming onto an EXISTING name must refuse
+	  o.Add("set"); o.Add(syms); o.Add(tfs); o.Add("renamed_one");
+	  o.Add("name"); o.Add("ex_2");
+	  OpsStep(fo, o, false, pass, fail); }
+
+	// --- malformed-input refusals ----------------------------------------------
+	{ Vector<String> o;   // half anchor pair (T1 without P1)
+	  o.Add("create"); o.Add(syms); o.Add(tfs); o.Add("ex_bad");
+	  o.Add(AsString((int)OBJ_TREND)); o.Add(AsString((long long)tA));
+	  OpsStep(fo, o, false, pass, fail); }
+	{ Vector<String> o;   // unknown property key
+	  o.Add("get"); o.Add(syms); o.Add(tfs); o.Add("ex_0"); o.Add("nosuchprop");
+	  OpsStep(fo, o, false, pass, fail); }
+	{ Vector<String> o;   // trailing-junk numeric value must NOT silently pass
+	  o.Add("set"); o.Add(syms); o.Add(tfs); o.Add("ex_0");
+	  o.Add("width"); o.Add("12abc");
+	  OpsStep(fo, o, false, pass, fail); }
+	{ Vector<String> o;   // unresolvable symbol
+	  o.Add("total"); o.Add("ZZZNOSUCHSYM"); o.Add(tfs);
+	  OpsStep(fo, o, false, pass, fail); }
+	{ Vector<String> o;   // missing object
+	  o.Add("delete"); o.Add(syms); o.Add(tfs); o.Add("ex_nobody");
+	  OpsStep(fo, o, false, pass, fail); }
+	{ Vector<String> o;   // unknown operation word
+	  o.Add("frobnicate"); o.Add(syms); o.Add(tfs); o.Add("x"); o.Add("y");
+	  OpsStep(fo, o, false, pass, fail); }
+
+	// --- teardown ----------------------------------------------------------------
+	{ Vector<String> o; o.Add("delete"); o.Add(syms); o.Add(tfs); o.Add("ex_0");
+	  OpsStep(fo, o, true, pass, fail); }
+	{ Vector<String> o; o.Add("deleteall"); o.Add(syms); o.Add(tfs);
+	  OpsStep(fo, o, true, pass, fail); }
+	{ Vector<String> o; o.Add("total"); o.Add(syms); o.Add(tfs);
+	  OpsStep(fo, o, true, pass, fail); }
+
+	fo << "# SUMMARY pass=" << pass << " fail=" << fail
+	   << (fail == 0 ? " ALL_OK" : " FAILURES_PRESENT") << "\n";
+	fo.Close();
+	Cout() << "ops exercise: pass=" << pass << " fail=" << fail
+	       << (fail == 0 ? " ALL_OK" : " FAILURES_PRESENT")
+	       << " -> " << path << "\n";
+	return fail == 0;
 }
 
 CONSOLE_APP_MAIN {
 	SetIniFile(GetOverlookFile("overlook.ini"));
 
 	const Vector<String>& argv = CommandLine();   // fork: bind by ref (copy ctor deleted)
-	String spec, log_path, stats_path;
+	String spec, log_path, stats_path, ops_path;
 	Size win(1920, 1080);
 	bool demo = false;
 	for (int i = 0; i < argv.GetCount(); i++) {
 		const String& t = argv[i];
 		if (t == "--log" && i + 1 < argv.GetCount()) { log_path = argv[++i]; continue; }
 		if (t == "--stats" && i + 1 < argv.GetCount()) { stats_path = argv[++i]; continue; }
+		if (t == "--ops" && i + 1 < argv.GetCount()) { ops_path = argv[++i]; continue; }
 		if (t.StartsWith("--size=")) {
 			String wh = t.Mid(7);
 			int x = wh.Find('x');
@@ -484,6 +649,14 @@ CONSOLE_APP_MAIN {
 	if (demo)
 		SeedDemoObjects(*top, sym, tf, period);
 
+	// G5d binding exercise (--ops): drive the string-keyed dispatcher against
+	// the real facade BEFORE rendering. It ends with deleteall by design, so a
+	// combined --demo run renders an emptied store; that is why usage says not
+	// to mix expectations. Failures set the exit code at the end.
+	bool ops_ok = true;
+	if (!ops_path.IsEmpty())
+		ops_ok = RunOpsExercise(parts[0], parts[1], period, ops_path);
+
 	// Headless chart + graph: exactly what the GUI assembles, minus windows.
 	Chart chart;
 	chart.DiagSetSymbolTf(sym, tf);
@@ -543,5 +716,5 @@ CONSOLE_APP_MAIN {
 		log.Close();
 	GetSystem().Deinit();
 	Thread::ShutdownThreads();
-	SetExitCode(0);
+	SetExitCode(ops_ok ? 0 : 1);   // G5d exercise failures surface as rc=1
 }

@@ -110,6 +110,17 @@ bool SetInteger(int sym, int tf, const String& name, Prop prop, int value);
 bool SetDouble(int sym, int tf, const String& name, Prop prop, double value);
 bool SetString(int sym, int tf, const String& name, Prop prop, const String& value);
 
+// Getter family (design S5 contract: "bool Get... (same shapes)"). Reads are
+// lock-serialized like the setters so a script thread never observes a torn
+// object mid-mutation. Typed routing mirrors the setter rules: epoch times and
+// prices come back as doubles (int64-exact up to 2^53); everything else as
+// integers; TEXT/NAME additionally as strings. PROP_NAME/PROP_TYPE always
+// answer on all three routes so callers can probe an object's identity without
+// knowing which route it lives on.
+bool GetInteger(int sym, int tf, const String& name, Prop prop, int& out);
+bool GetDouble (int sym, int tf, const String& name, Prop prop, double& out);
+bool GetString (int sym, int tf, const String& name, Prop prop, String& out);
+
 // Fired after EVERY successful mutation; Overlook wires this once at startup
 // to repaint the visible chart. Null-safe when unwired. NB: this fork's bare
 // Callback IS CallbackN<> (zero-arg); Callback<void()> is NOT valid syntax here.

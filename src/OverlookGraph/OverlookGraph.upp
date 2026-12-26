@@ -8,8 +8,10 @@ description "Middle-layer graph stack split out of the Overlook GUI pkg 2026-12-
 file
 	ChartTheme.h,
 	ChartObjects.h,
+	ObjectBinding.h,
 	GraphCtrl.h,
 	Chart.h,
 	Chart.cpp,
 	ChartObjects.cpp,
+	ObjectBinding.cpp,
 	GraphCtrl.cpp;

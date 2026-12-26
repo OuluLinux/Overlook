@@ -312,6 +312,87 @@ bool SetString(int sym, int tf, const String& name, Prop prop, const String& val
 	}
 }
 
+// ---- Getter family ------------------------------------------------------------
+// One resolve-under-lock core feeding the three typed wrappers, so all routes
+// see the same snapshot and an unknown object/prop fails identically on each.
+static bool ReadProp(int sym, int tf, const String& name, Prop prop,
+                     double& dval, int& ival, String& sval, bool& ok) {
+	Mutex::Lock lock(FacadeMutex());
+	ObjStore& st = GetObjStore(sym, tf);
+	int i = st.Find(name);
+	if (i < 0) return false;
+	const ChartObject& o = st[i];
+	ok = true;
+	switch (prop) {
+	case PROP_TIME1:   dval = (double)o.a0.time;   break;
+	case PROP_PRICE1:  dval = o.a0.price;          break;
+	case PROP_TIME2:   dval = (double)o.a1.time;   break;
+	case PROP_PRICE2:  dval = o.a1.price;          break;
+	case PROP_TIME3:   dval = (double)o.a2.time;   break;
+	case PROP_PRICE3:  dval = o.a2.price;          break;
+	case PROP_COLOR:   ival = o.clr;               break;
+	case PROP_COLOR_BG:ival = o.bg;                break;
+	case PROP_STYLE:   ival = o.style;             break;
+	case PROP_WIDTH:   ival = o.width;             break;
+	case PROP_TEXT:    sval = o.text;              break;
+	case PROP_NAME:    sval = o.name;              break;
+	case PROP_TYPE:    ival = o.type;              break;
+	case PROP_SHOW:    ival = o.show ? 1 : 0;      break;
+	case PROP_SELECTABLE: ival = o.selectable ? 1 : 0; break;
+	default: ok = false; return false;
+	}
+	return true;
+}
+
+// Route rules per property class (documented in the header):
+//   times/prices -> GetDouble only; style ints -> GetInteger (+GetString text
+//   rendering for script clients); text/name -> GetString only.
+static bool IsIntProp(Prop p) {
+	switch (p) {
+	case PROP_COLOR: case PROP_COLOR_BG: case PROP_STYLE: case PROP_WIDTH:
+	case PROP_TYPE: case PROP_SHOW: case PROP_SELECTABLE:
+		return true;
+	default: return false;
+	}
+}
+
+static bool IsDoubleProp(Prop p) {
+	switch (p) {
+	case PROP_TIME1: case PROP_PRICE1: case PROP_TIME2:
+	case PROP_PRICE2: case PROP_TIME3: case PROP_PRICE3:
+		return true;
+	default: return false;
+	}
+}
+
+bool GetInteger(int sym, int tf, const String& name, Prop prop, int& out) {
+	if (!IsIntProp(prop)) return false;
+	double d; int i; String s; bool ok;
+	if (!ReadProp(sym, tf, name, prop, d, i, s, ok)) return false;
+	out = i;
+	return true;
+}
+
+bool GetDouble(int sym, int tf, const String& name, Prop prop, double& out) {
+	if (!IsDoubleProp(prop)) return false;
+	double d; int i; String s; bool ok;
+	if (!ReadProp(sym, tf, name, prop, d, i, s, ok)) return false;
+	out = d;
+	return true;
+}
+
+bool GetString(int sym, int tf, const String& name, Prop prop, String& out) {
+	double d; int i; String s; bool ok;
+	if (!ReadProp(sym, tf, name, prop, d, i, s, ok)) return false;
+	if (prop == PROP_TEXT || prop == PROP_NAME)
+		out = s;
+	else if (IsIntProp(prop))
+		out = AsString(i);
+	else
+		out = FormatDoubleFix(d, 8);   // epoch/price props as fixed-point text
+	return true;
+}
+
 }
 
 }

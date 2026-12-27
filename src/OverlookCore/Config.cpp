@@ -23,6 +23,7 @@ INI_BOOL(compress_v2, true, "Storage-v2 P3: write compressed value columns on -i
 INI_INT(l1_cache_mb, 256, "Storage-v2 P4: budget cap (MB) on the L1 converted-window cache; 0 or less = no L1 enforcement");
 INI_INT(scratch_mb, 512, "Storage-v2 P6 #31: byte cap (MB) on disk-backed f64 scratch under tmp\\scratch; LRU-swept, never permanent residence; 0 or less disables sweeping");
 INI_INT(indcache_mb, 64, "Storage-v2 P7 #32: byte cap (MB) on the indicator-validity manifest tree under tmp\\indcache; class-dominant LRU sweep (automated yields to human); 0 or less disables sweeping");
+INI_STRING(metaeditor_path, "", "G6 handoff seam (task 042): explicit full path to MetaEditor executable; empty = auto-locate via terminal folders then PATH; set-but-missing refuses with a named reason");
 
 INI_BOOL(email_enable, false, "Enable email autochartist events");
 INI_STRING(email_user, "", "Email username");

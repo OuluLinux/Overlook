@@ -68,6 +68,14 @@ public:
 	};
 	static Vector<Entry> Load();
 	static String GetDefault();       // "" when unset/unresolvable
+
+	// G6 handoff seam (task 042): the origin.txt install directory of one
+	// terminal root, decoded with the SAME reader the scan uses (ReadOriginTxt
+	// in the .cpp -- UTF-16LE-with-BOM aware). "" + named `why` on any miss;
+	// never throws, never dialogs. Used by ExternalEditor.cpp to find desktop
+	// installs whose metaeditor64.exe sits in the INSTALL dir rather than the
+	// %APPDATA% data root.
+	static String OriginInstallDir(const String& terminal_id, String& why);
 	static bool Confirm(const String& hash, const String& provider, const String& name, String& why);
 	static bool Unconfirm(const String& hash, String& why);   // clears default if it was set
 	static bool SetDefault(const String& hash, String& why);  // requires confirmed entry

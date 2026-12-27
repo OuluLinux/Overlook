@@ -49,6 +49,11 @@ extern Upp::IniInt server_port;
 extern Upp::IniInt server_max_sessions;
 extern Upp::IniString server_title;
 
+// G6 handoff seam (task 042, ruling in tmp/27 section 7): explicit full path
+// to the MetaEditor executable. Empty = auto-locate (terminal folders ->
+// PATH); set-but-missing REFUSES loudly instead of silently falling through.
+extern Upp::IniString metaeditor_path;
+
 // Runtime memory streaming: hard cap (MB) on the resident memory of cache-backed
 // buffer values during interactive sessions; <= 0 disables enforcement (escape
 // hatch). Batch/CLI modes switch the budget manager off entirely regardless.

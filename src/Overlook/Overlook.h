@@ -173,6 +173,7 @@ public:
 	void RunScript();
 	void HistoryCenter();
 	void GlobalVariables();
+	void MetaEditor();   // G6 task 042: Tools > MetaQuotes Language Editor -> launch real MetaEditor via core seam
 	void InsertChartObject(int type);   // G5a: Insert-menu object creation at cursor
 	void RepaintVisibleChart();         // G5a: facade WhenObjectsChanged target
 	void MenuChartObjectProps(int sym, int tf, const ChartObject& co);  // seam: middle-layer props request -> GUI dialog

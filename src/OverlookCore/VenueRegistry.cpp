@@ -176,6 +176,44 @@ static String GetAppDataAscii() {
 }
 #endif
 
+String VenueRegistry::OriginInstallDir(const String& terminal_id, String& why) {
+	why.Clear();
+#ifdef PLATFORM_WIN32
+	String appdata = GetAppDataAscii();
+	if (appdata.IsEmpty()) {
+		why = "APPDATA env not readable";
+		return String();
+	}
+	if (!ValidHash(terminal_id)) {
+		why = "not a 32-hex terminal id ('" + terminal_id + "')";
+		return String();
+	}
+	String origin = AppendFileName(AppendFileName(AppendFileName(appdata, "MetaQuotes"),
+	                   AppendFileName("Terminal", terminal_id)), "origin.txt");
+	String inst = ReadOriginTxt(origin);
+	if (inst.IsEmpty()) {
+		why = "no readable origin.txt under " + origin;
+		return String();
+	}
+	// Fork has no free IsDirectory() -- attribute probe in the VsAdapter
+	// Vector<wchar_t> idiom (windows.h is already in via PLATFORM_WIN32).
+	WString wins = inst.ToWString();
+	Vector<WCHAR> wbuf;
+	for (int i = 0; i < wins.GetCount(); i++)
+		wbuf.Add(wins[i]);
+	wbuf.Add(0);
+	DWORD attr = GetFileAttributesW(&wbuf[0]);
+	if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+		why = "origin.txt names a missing install dir ('" + inst + "')";
+		return String();
+	}
+	return inst;
+#else
+	why = "platform has no APPDATA route";
+	return String();
+#endif
+}
+
 bool VenueRegistry::ProbePort(int port) {
 	TcpSocket sock;
 	sock.Timeout(kProbeTimeoutMs);

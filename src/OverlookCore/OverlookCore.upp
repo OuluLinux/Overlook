@@ -42,6 +42,8 @@ file
 	DataBridgeCommon.cpp,
 	VenueRegistry.h,
 	VenueRegistry.cpp,
+	ExternalEditor.h,
+	ExternalEditor.cpp,
 	Provenance.h,
 	Provenance.cpp,
 	ScratchStore.h,

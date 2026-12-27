@@ -24,6 +24,12 @@
 //   --ops F     G5d: headless exercise of the string-keyed MQL binding
 //               dispatcher (every op + typed round-trip + refusals, PASS/FAIL
 //               log; rc=1 on any unexpected verdict)
+//   --findmetaeditor
+//               G6 task 042: locate MetaEditor.exe through the core seam's
+//               three-stage search (config override -> terminal folders ->
+//               PATH) and print FOUND <path> or NOT FOUND <named reasons>.
+//               Locate-only: never launches anything. Exits without needing
+//               a SYM,TF,OUT triple; rc=0 found, rc=1 refused.
 //
 // Run from the repo root so tmp\ paths (theme ini, object stores) match the
 // GUI session's. Exit codes: 0 ok, 1 usage/boot/data failure. Teardown follows
@@ -38,6 +44,9 @@
 #include <OverlookGraph/ChartTheme.h>
 #include <OverlookGraph/ChartObjects.h>
 #include <OverlookGraph/ObjectBinding.h>   // G5d string-keyed script dispatcher
+#include <OverlookCore/ExternalEditor.h>   // G6 task 042: MetaEditor handoff seam
+                                           // (its --findmetaeditor probe locates
+                                           // without launching -- no GUI needed)
 #include <OverlookGraph/Chart.h>
 #include <OverlookGraph/GraphCtrl.h>
 #include <Draw/Draw.h>           // pulls in SDraw.h (SImageDraw); never include
@@ -395,7 +404,28 @@ static void PrintUsage() {
 	       << "  --ops    run the G5d script-binding exercise THROUGH the string-keyed\n"
 	       << "           dispatcher (ObjScriptRun) and log every op + PASS/FAIL to\n"
 	       << "           OPS.txt; leaves the store EMPTY by design (last ops are\n"
-	       << "           deletes) -- do not combine with --demo expectations\n";
+	       << "           deletes) -- do not combine with --demo expectations\n"
+	       << "  --findmetaeditor\n"
+	       << "          G6: locate MetaEditor.exe via the core seam (config override ->\n"
+	       << "          terminal folders -> PATH); prints FOUND/NOT FOUND and exits -- no\n"
+	       << "          SYM,TF,OUT triple needed, nothing is launched\n";
+}
+
+// ---- G6 headless locate probe -------------------------------------------------
+// Proves the ExternalEditor seam's search order WITHOUT a GUI or a launch:
+// whatever stage hits first (config ini override, %APPDATA% terminal scan with
+// the registry-default venue first, PATH probe) either yields FOUND <path> or
+// a NOT FOUND line carrying the named reason chain. The seam itself logs each
+// refusal via Cerr/ReleaseLog; this probe adds only the one-line verdict.
+static void RunFindMetaEditor() {
+	String why;
+	String path = FindMetaEditorPath(why);
+	if (!path.IsEmpty())
+		Cout() << "FOUND metaeditor: " << path << "\n";
+	else
+		Cout() << "NOT FOUND metaeditor: "
+		        << (why.IsEmpty() ? "(no reason given)" : why) << "\n";
+	SetExitCode(path.IsEmpty() ? 1 : 0);
 }
 
 // ---- G5d headless exercise ---------------------------------------------------
@@ -561,6 +591,7 @@ CONSOLE_APP_MAIN {
 	String spec, log_path, stats_path, ops_path;
 	Size win(1920, 1080);
 	bool demo = false;
+	bool find_metaeditor = false;
 	for (int i = 0; i < argv.GetCount(); i++) {
 		const String& t = argv[i];
 		if (t == "--log" && i + 1 < argv.GetCount()) { log_path = argv[++i]; continue; }
@@ -574,6 +605,7 @@ CONSOLE_APP_MAIN {
 			continue;
 		}
 		if (t == "--demo") { demo = true; continue; }
+		if (t == "--findmetaeditor") { find_metaeditor = true; continue; }
 		if (t == "--help" || t == "-h") { PrintUsage(); return; }
 		// Legacy single-dash batch flags (-import, -internetdata ...) are already
 		// consumed by ScanBatchArgs over the raw CommandLine; just ignore here.
@@ -589,6 +621,9 @@ CONSOLE_APP_MAIN {
 		if (spec.IsEmpty())
 			spec = t;
 	}
+
+	// G6 probe mode: locate-only verdict, no symbol/triple/data boot needed.
+	if (find_metaeditor) { RunFindMetaEditor(); return; }
 
 	Vector<String> parts = Split(spec, ',');
 	if (parts.GetCount() != 3 || parts[0].IsEmpty() || parts[1].IsEmpty() || parts[2].IsEmpty()) {

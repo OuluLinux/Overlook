@@ -1,4 +1,5 @@
 #include "Overlook.h"
+#include <OverlookCore/ExternalEditor.h>   // G6 task 042: Tools row -> real-MetaEditor handoff seam
 
 namespace Overlook {
 
@@ -467,7 +468,11 @@ void Overlook::ToolMenu(Bar& bar) {
 	bar.Separator();
 	bar.Add("History Center", THISBACK(HistoryCenter));
 	bar.Add(true, "Global Variables", THISBACK(GlobalVariables)).Key(K_F3);   // G4: was inert stub; now opens the dialog
-	bar.Add(false, "MetaQuotes Language Editor", Callback()).Key(K_F4);
+	// G6 task 042: model row tools.mqlEditor (F4) -- was an inert G1 stub. Now
+	// live via the core handoff seam: launches the REAL MetaEditor when it can
+	// be located (config override -> terminal folders -> PATH), refuses with a
+	// named log reason otherwise. Never dialogs (automation discipline).
+	bar.Add(true, "MetaQuotes Language Editor", THISBACK(MetaEditor)).Key(K_F4);
 	bar.Separator();
 	bar.Add("Options", THISBACK(Options)).Key(K_CTRL|K_O);
 }
@@ -760,6 +765,14 @@ void Overlook::HelpTopics() {
 	HelpWindow help;
 	help.GoTo("topic://Overlook/app/main$en-us");
 	help.Execute();
+}
+
+// G6 task 042: the model's tools.mqlEditor row. All intelligence (locate +
+// launch + named-refusal logging) lives in the core seam so headless probes
+// and the future Navigator-context row share it; this method is only the
+// menu-facing label carrier.
+void Overlook::MetaEditor() {
+	OpenInMetaEditor("Tools > MetaQuotes Language Editor");
 }
 
 void Overlook::About() {

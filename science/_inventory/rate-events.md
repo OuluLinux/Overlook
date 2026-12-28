@@ -43,7 +43,7 @@ a study depends on minute precision.
 | 8 | BoE | Thu 2026-11-05 12:00 | **+25bp** | 4.00% | 8–1 (1 FOR +50bp) | B | FF-ASSESSED: fcst 4.00=act — FIRST hike in 3+ years was fully priced (media-snippet claim corroborated as EXPECTED, not surprising) | gap (48) | GBPUSD_i full; GBPUSD plain usable | **HIGHEST** |
 | 9 | Fed | Wed 2026-12-09 19:00 ⚠ | **+25bp** | 4.00–4.25% | n/a | B | FF-ASSESSED: fcst=act — year-end hike priced | gap (48) | EURUSD_i full; XAUUSD_i full | HIGH |
 | 10 | ECB | Thu 2026-12-17 11:45 ⚠ | **+25bp** (eff. 12-23) | dep 2.75 / MRO 2.90 / MLF 3.15 | n/a | B | FF-ASSESSED: fcst 2.90=act — **corroborates the 73/73 poll snippet from a second independent source** → NOT surprising, confirmed | gap (48) | EURUSD_i full set | med |
-| 11 | BoE | Thu 2026-12-17 12:00 | HOLD | 4.00% | 5–4 (FF vote-page tallies ambiguous — schema undecoded; direction unconfirmed) | B | **EXPECTATION GAP — the window's ONLY surprise: act HOLD 4.00% vs FF fcst HIKE 4.25%; dovish, FF 'worse'-flagged** | gap (48) | GBPUSD_i full | **HIGH — new top event-study target** |
+| 11 | BoE | Thu 2026-12-17 12:00 | HOLD | 4.00% | **5–4 HOLD — dissent direction CONFIRMED: the 4 dissenters voted FOR a hike.** FF MPC triplet decoded [hike-cut-hold] (evidence: ff-crawl lane, VOTES-SEMANTICS.md): actual `4-0-5` vs forecast `5-0-4` (consensus expected a 5-vote hike majority); triplets count by action, not magnitude — so Nov-5's 8-for-+25 + 1-for-+50 appears there as `9-0-0`, consistent with row 8 | B | **EXPECTATION GAP — the window's ONLY surprise: act HOLD 4.00% vs FF fcst HIKE 4.25%; dovish, FF 'worse'-flagged** | gap (48) | GBPUSD_i full | **HIGH — new top event-study target** |
 | 12 | BoJ | Fri 2026-12-18 02:53 | **+25bp** (eff. 12-21) | call ~1.5% | 7–2 (Asada, Sato for hold) | B | FF-ASSESSED: fcst <1.50%=act — hike expected; same two dove dissents again | gap (48) | USDJPY_i full set | HIGH |
 
 Not enumerated: scheduled-but-held meetings without decision drama (ECB/BoE/Fed
@@ -119,6 +119,17 @@ question (see header UPDATE caveats).
   Aria FF-crawl harvest (`data/calendar-meta/*.raw` + `raw-history/<slug>-i*.json`);
   underlying pages = forexfactory.com calendar solo pages for Fed funds / EZ main-refi /
   UK official bank rate / BoJ policy rate / RBA cash / BoC overnight / RBNZ OCR.
+  Cross-checked 2026-12-28 against the crawl lane's independent mirror
+  `rate-decisions-final.tsv` (same dir): zero discrepancies on any G4 row incl. the
+  BoE Dec-17 gap; MPC-votes triplets rebuilt there in `rate-votes.tsv` (201 meetings,
+  full Actual/Forecast/Previous columns, per-row provenance). Triplet semantics decoded
+  by the crawl lane from local data alone (98/98 majority-rule check): slots =
+  [HIKE votes]-[CUT votes]-[HOLD votes], counting by action not magnitude; evidence
+  writeup `/home/sblo/ff-crawl/data/calendar-derived/VOTES-SEMANTICS.md`. Known data
+  quirks there: 18 rows sum to 8 (vacant-seat clusters May–Sep 2017 + Aug–Sep 2021),
+  two empty Forecast cells for Mar-2020 emergency meetings. Crawl-lane accumulators
+  (`deeprate-harvest.py`, `finalize-rate-store.py`; idempotent/resumable) rerun after
+  each meeting cycle keep both stores current. "Dec-17" in crawl-lane files = Dec 2026.
 
 Convention reminder (science/README.md): only retrieved-and-read sources become refs;
 snippet-level facts above stay quarantined here until task 48 promotes them. Task-51

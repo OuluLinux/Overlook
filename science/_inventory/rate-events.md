@@ -102,3 +102,16 @@ routed to task 48 (literature search) + a possible expectations-source task on r
 
 Convention reminder (science/README.md): only retrieved-and-read sources become refs;
 snippet-level facts above stay quarantined here until task 48 promotes them.
+
+## 4. Literature status (task 48 update, 2026-12-28)
+
+Papers column resolved by pass 1: cross-study survey now lives in
+`_inventory/literature-rate-surprises.md` (method lineage Kuttner→GSS→Nakamura-Steinsson
++ SOFR-futures construction FEDS 2024-034; per-bank clusters incl. EA-EMPD (ECB),
+UKMPD/Braun-Miranda-Agrippino-Saha (BoE), BOJ RP 2024-E-23 Ikkatai-Kawamoto-Sakura;
+equity/political-context anchors Knox-Vissing-Jorgensen FEDS 2026-023, Drechsel NBER
+w32461). SNB-study-specific refs populated in
+`snb-20150115-chf-decoupling/refs.md`. Expectations-data map (USMPD/FRBSF, Dataverse
+updates, mpshock R package) in §4 of the survey; **consensus-poll source still an open
+gap** blocking true Tier-A flags. Local fallback candidate (self-computed HF surprises
+from `_i` M1 bars around announcement stamps) awaits Seppo ruling.

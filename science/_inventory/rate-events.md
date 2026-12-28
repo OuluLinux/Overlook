@@ -55,7 +55,7 @@ Corpus root: live Wine-prefix history tree (/musiikki/wine-mt4-20261228/prefix/.
 
 | Feed family | M1 | M15 | H1 | H4 | D1 | Notes |
 |-------------|----|----|----|----|----|-------|
-| EURUSD_i / GBPUSD_i / USDJPY_i / XAUUSD_i | ~69.4–69.9k rows | ~11.3–11.9k | ~2.8–3.0k | (no file match) | 124 each | **near-complete H2-2026 intraday coverage** — primary study feeds |
+| EURUSD_i / GBPUSD_i / USDJPY_i / XAUUSD_i | ~69.4–69.9k rows | ~11.3–11.9k | ~2.8–3.0k | (no file match) | 124 each | ~~near-complete H2-2026~~ **CORRECTED (task 49, 2026-12-28)**: M1 spans only **mid-Oct→Dec 24 2026**; M15 from Jan 26 2026; H1 from Mar 14 2025; D1 from Sep 14 2020 (EURUSD_i: 1627 rows total). Still primary study feeds — but minute-level claims hold for Q4-2026 only. Volume column denormalized garbage in all 2026 files (re-confirmed task 49). |
 | EURUSD (plain) | 28,743 (2 srcs, deduped) | — | 2,144 | 0 in window | — | partial M1; H4 file exists but empty in window |
 | GBPUSD (plain) | 8,611 | 11,869 | 2,968 | 743 (2 srcs) | 124 | usable |
 | USDJPY (plain) | 12,043 (2 srcs) | — | 3,062 | 0 in window | 124 | partial M1 |

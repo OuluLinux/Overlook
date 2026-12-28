@@ -1,0 +1,11 @@
+uses
+        Core,
+        OverlookCore;
+
+description "Headless event-window extractor over the HstFile .hst reader (science phase-17 pilot enabler, mgr task 17/50). Pure file IO before any System exists -- no cache, no GUI, clean exit. See science/README.md.";
+
+file
+        Main.cpp;
+
+mainconfig
+        "" = "";

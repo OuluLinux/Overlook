@@ -10,6 +10,10 @@
 #include "SubM1Rec.h"     // P5 Task #29 on-demand path: FoldS1Columns/S1AggRow
                           // derive S5/S15/S30 from a recorded S1 store at selection time
 #include "MergeReceipt.h" // Task #24: structured merge receipts (lab A6 second rendering)
+#ifdef PLATFORM_POSIX
+#include <unistd.h>       // task 043: ::link -- shared-grid reference instead of per-dir clones
+#include <algorithm>      // task 043: std::sort/std::unique over the bootstrap stamp union
+#endif
 
 // ============================================================================
 // Storage-v2 P3 Task #22: Hardcoded symbol→point-scale table per Seppo directive 
@@ -2197,11 +2201,23 @@ bool SeedCreateSparseZeros(const String& path, int64 bytes) {
 // Pass allow_link=false where a writer touches the file (TF time columns:
 // MergeRewriteWriter rewrites buffer 4) and take the plain chunked copy.
 bool SeedLinkOrCopy(const String& src, const String& dst, bool allow_link) {
+	// Task 043: NEVER fail after the caller already unlinked dst -- a vanished
+	// source must surface as a clean false BEFORE any destruction happens.
+	if (!FileExists(src))
+		return false;
 #ifdef PLATFORM_WIN32
 	if (allow_link) {
 		if (CreateHardLinkA(dst, src, NULL))
 			return true;
 		// fall through: cross-volume / unsupported FS -- copy instead
+	}
+#elif defined(PLATFORM_POSIX)
+	// Task 043 (Seppo ruling 2026-12-26): the venue-wide minute grid is ONE
+	// standalone artifact; per-dir copies become references. Both dirs live
+	// under croot so ::link stays same-filesystem; EXDEV falls through.
+	if (allow_link) {
+		if (::link(src, dst) == 0)
+			return true;
 	}
 #endif
 	FileIn in(src);
@@ -2228,28 +2244,55 @@ bool SeedLinkOrCopy(const String& src, const String& dst, bool allow_link) {
 // (persistent blocks, label blob, job count, output registration triples) is
 // a structural constant identical across all factory-0 DataBridge cores. The
 // template must satisfy the counted==bars invariant exported caches obey.
+// Task 043 golden blob: a pristine factory-0 95-byte core.bin harvested
+// 2026-12-29 from the Windows-side quarantine (tmp/corecache-quarantine-
+// 20261226/0-0-0-.../core.bin, rows field @8/@12 == 374806 matching that
+// run's prov census). Used ONLY when no donor core exists at all (fresh
+// machine + bootstrap grid mode) so seeding does not depend on any runtime
+// artifact. The two LE u32 counts are poked per seed like any template.
+static const byte kSeedCoreBinGolden[95] = {
+	0x01,0x00,0x00,0x00, 0x0f,0x00,0x00,0x00, 0x16,0xb8,0x05,0x00, 0x16,0xb8,0x05,0x00,
+	0x01,0x00,0x00,0x00, 0x00,0x2d,0x43,0x1c, 0xeb,0xe2,0x36,0x1a, 0x3f,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0x00,0x01,0x01,0x02, 0x01,0x01,0x01,0x01, 0x02,0x01,0x01,0x01, 0x01,0x02,0x01,0x01,
+	0x01,0x01,0x01,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00, 0x06,
+	0x00,0x00,0x00
+};
+static_assert(sizeof(kSeedCoreBinGolden) == 95, "golden core.bin blob must stay 95 bytes");
+
 bool SeedWriteCoreBin(const String& dir, const String& template_corebin, int nrows) {
-	FileIn tin(template_corebin);
-	if (!tin.IsOpen())
-		return false;
-	int sz = (int)tin.GetSize();
-	if (sz < 16)
-		return false;
-	Vector<byte> data;
-	data.SetCount(sz);
-	if (tin.Get(data.Begin(), sz) != sz)
-		return false;
+	byte buf[95];
+	int sz = 95;
+	if (template_corebin.IsEmpty()) {
+		// Bootstrap mode (task 043): no donor anywhere -- mint from the golden.
+		memcpy(buf, kSeedCoreBinGolden, sizeof(buf));
+	}
+	else {
+		FileIn tin(template_corebin);
+		if (!tin.IsOpen())
+			return false;
+		sz = (int)tin.GetSize();
+		if (sz < 16)
+			return false;
+		Vector<byte> data;
+		data.SetCount(sz);
+		if (tin.Get(data.Begin(), sz) != sz)
+			return false;
+		for (int i = 0; i < sz; i++)
+			buf[i] = data[i];
+	}
 	int c1, c2;
-	memcpy(&c1, data.Begin() + 8, 4);
-	memcpy(&c2, data.Begin() + 12, 4);
+	memcpy(&c1, buf + 8, 4);
+	memcpy(&c2, buf + 12, 4);
 	if (c1 != c2 || c1 <= 0)
 		return false; // template broken or an empty shell -- refuse
-	memcpy(data.Begin() + 8, &nrows, 4);
-	memcpy(data.Begin() + 12, &nrows, 4);
+	memcpy(buf + 8, &nrows, 4);
+	memcpy(buf + 12, &nrows, 4);
 	FileOut out(AppendFileName(dir, "core.bin"));
 	if (!out.IsOpen())
 		return false;
-	out.Put(data.Begin(), sz);
+	out.Put(buf, sz);
 	return true;
 }
 
@@ -2362,16 +2405,40 @@ int ProbeSeedOffset(const Vector<HstBar>& bars, const String& time_file, const S
 // deleted and re-created in place. Returns the shared grid row count, or -1
 // with 'why' filled.
 int HistoricalDataImport::SeedEnsureCaches(const String& croot, int sym_id, int template_id,
-                                           const String& m1_suffix, String& why) {
+                                           const String& m1_suffix, String& why,
+                                           const String& grid_file) {
 	why.Clear();
-	String tmpl = FindCacheDir(croot, template_id, 0, why);
-	if (tmpl.IsEmpty()) {
-		why = "template M1 cache unavailable (" + why + ")";
+	// Task 043 self-twin guard: when the template resolves to the target's OWN
+	// id (exact name-twin wins in FindSeedTemplate), the unlink-before-link
+	// sequence destroys the only healthy copy -- observed live 2026-12-26 on
+	// sym 57 GBPUSD (dir left with 0-byte time col + stub prov while the log
+	// printed reload OK, then every LATER symbol cascaded "template grid
+	// empty"). Refuse outright; callers fall back to bootstrap-grid mode.
+	if (template_id == sym_id) {
+		why = "self-twin refused (template_id == sym_id)";
 		return -1;
 	}
-	FileIn probe(AppendFileName(tmpl, "0-4-0.bin"));
+	String grid_src = grid_file;   // task 043 shared standalone grid (Seppo ruling 2026-12-26)
+	String core_tmpl;              // core.bin donor; empty => golden blob
+	if (!grid_src.IsEmpty()) {
+		if (!FileExists(grid_src)) {
+			why = "shared grid file missing: " + grid_src;
+			return -1;
+		}
+	}
+	else {
+		String tmpl = FindCacheDir(croot, template_id, 0, why);
+		if (tmpl.IsEmpty()) {
+			why = "template M1 cache unavailable (" + why + ")";
+			return -1;
+		}
+		grid_src = AppendFileName(tmpl, "0-4-0.bin");
+		core_tmpl = AppendFileName(tmpl, "core.bin");
+	}
+	FileIn probe(grid_src);
 	if (!probe.IsOpen()) {
-		why = "template time column unreadable";
+		why = (grid_file.IsEmpty() ? "template time column unreadable"
+		                           : "shared grid unreadable");
 		return -1;
 	}
 	int nrows = (int)(probe.GetSize() / (int)sizeof(double));
@@ -2402,13 +2469,16 @@ int HistoricalDataImport::SeedEnsureCaches(const String& croot, int sym_id, int 
 	// and never rewritten in place -- hardlink shares it for free. (If the
 	// shell already held a hardlink to some OTHER symbol's copy of the same
 	// grid, unlinking first keeps exactly one owner per inode either way.)
+	// Shared-grid reference (Seppo ruling): every dir's M1 time column points
+	// at the ONE venue-wide artifact -- hardlink shares storage on both
+	// platforms now; buffer 4 is never rewritten in place so a reference is
+	// safe exactly where a clone used to be required.
 	SeedRemoveIfExists(AppendFileName(cdir, "0-4-0.bin"));
-	if (!SeedLinkOrCopy(AppendFileName(tmpl, "0-4-0.bin"),
-	                    AppendFileName(cdir, "0-4-0.bin"), true)) {
+	if (!SeedLinkOrCopy(grid_src, AppendFileName(cdir, "0-4-0.bin"), true)) {
 		why = "time column link/copy failed";
 		return -1;
 	}
-	if (!SeedWriteCoreBin(cdir, AppendFileName(tmpl, "core.bin"), nrows)) {
+	if (!SeedWriteCoreBin(cdir, core_tmpl, nrows)) {
 		why = "core.bin template write failed";
 		return -1;
 	}
@@ -2438,7 +2508,18 @@ int HistoricalDataImport::SeedEnsureCaches(const String& croot, int sym_id, int 
 	// Aggregate-TF skeletons: same treatment, EXCEPT the time column is a
 	// real copy (MergeRewriteWriter rewrites buffer 4 there) sized to that
 	// TF's own grid. Missing templates for a period are reported and skipped
-	// -- the rebuild pass tolerates absent TF dirs gracefully.
+	// -- the rebuild pass tolerates absent TF dirs gracefully. Bootstrap-grid
+	// mode has NO donor at all, so TF skeletonization is skipped wholesale
+	// (one report line; TF grids materialize later from live runtime data).
+	if (template_id < 0) {
+		static bool bootstrap_tf_noted = false;
+		if (!bootstrap_tf_noted) {
+			bootstrap_tf_noted = true;
+			ReportLn("SEED TF note: bootstrap-grid mode -- aggregate-TF skeletons"
+			         " deferred (no donor grids exist on a fresh cache root)");
+		}
+		return nrows;
+	}
 	for (int k = 0; k < tf_periods.GetCount(); k++) {
 		TfPeriod& tp = tf_periods[k];
 		String twhy;
@@ -2524,6 +2605,13 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 	int seed_template_id = -1;
 	int g_seed_off = kSeedNoOffset;
 	bool seed_off_measured = false;
+	// Task 043: bootstrap-grid mode state -- minted once from the corpus when
+	// no prov-backed donor exists anywhere (fresh machine), replacing the
+	// whole FindSeedTemplate apparatus for the M1 layer (Seppo ruling
+	// 2026-12-26: the minute grid is ONE standalone shared artifact).
+	bool seed_grid_built = false;
+	bool seed_grid_failed = false;	// latched: a failed mint will fail again -- never re-parse the corpus per group
+	String seed_grid_path;
 	// Seed epoch offset resolution order (see HistoricalData.h): explicit
 	// argument > "merge_seed_offset" in tmp\overlook.ini > measured probe.
 	// The terminal clock offset is a server-wide property, so a standing value
@@ -2557,6 +2645,7 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 	else {
 		InitTfPeriods();   // supported >M1 period table; grids come from the caches
 		String croot = GetOverlookFile("corecache");
+		RealizeDirectory(croot);   // fresh cache root must exist for the grid artifact
 
 		// ---- 1) header-only scan: keep M1 (.hst timeframe-minutes == 1) files
 		struct Cand : Moveable<Cand> {
@@ -2659,22 +2748,104 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 				// run's march fill it; without this branch such symbols stay
 				// blank forever. The canonical runtime dir name always wins --
 				// a stale/ambiguous non-canonical dir may linger untouched.
-				if (seed_template_id < 0) {
+				if (seed_template_id < 0 && !seed_grid_built) {
 					String base = GetSystem().GetSymbol(id);
 					if (base.GetLength() > 6)
 						base = base.Mid(0, 6);
 					seed_template_id = FindSeedTemplate(croot, base);
-					if (seed_template_id < 0) {
+					// Task 043 live-verified gap close (2026-12-29): FindSeedTemplate
+					// can hand back the target's OWN dir as the "exact twin". Refuse
+					// here so seed_template_id stays unresolved and the bootstrap-grid
+					// fallback below runs -- SeedEnsureCaches' own guard would refuse
+					// too, but only AFTER the caller had already latched the bad id,
+					// killing the fallback run-wide (observed: sym 5 corrupt-dir rerun).
+					if (seed_template_id == id)
+						seed_template_id = -1;
+					// Task 043 corpus bootstrap (Seppo ruling 2026-12-26): with
+					// no donor ANYWHERE on a fresh cache root the old path died
+					// here for every symbol (and even with donors the cross-family
+					// price probe could never agree -- 2026-12-26 measured
+					// best_agree=0 run-wide). Instead: mint the venue-wide M1
+					// grid directly from the .hst corpus itself -- union of each
+					// mapped group's richest file's minute stamps. Bars trivially
+					// land on their OWN stamps, so the epoch offset is 0 by
+					// construction and no price probe is needed at all.
+					if (seed_template_id < 0 && !seed_grid_failed) {
+						Vector<double> g_stamps;
+						int g_sources = 0;
+						for (int gk = 0; gk < refs.GetCount(); ) {
+							int gid = refs[gk].id;
+							int gfirst = gk;
+							while (gk < refs.GetCount() && refs[gk].id == gid)
+								gk++;
+							if (only_sym_id >= 0 && gid != only_sym_id)
+								continue;
+							const String& gpath_src = cands[refs[gfirst].idx].path;
+							Vector<HstBar> gb;
+							String ginfo;
+							if (!HstFile::Parse(gpath_src, gb, ginfo)) {
+								ReportLn("SEED GRID: parse failed " + PathBase(gpath_src)
+								         + " (" + ginfo + ") -- excluded from grid");
+								continue;
+							}
+							for (int bi = 0; bi < gb.GetCount(); bi++)
+								g_stamps.Add((double)gb[bi].t);
+							g_sources++;
+						}
+						std::sort(g_stamps.Begin(), g_stamps.End());
+						Vector<double> uniq;
+						for (int i = 0; i < g_stamps.GetCount(); i++)
+							if (i == 0 || g_stamps[i] != g_stamps[i - 1])
+								uniq.Add(g_stamps[i]);
+						if (uniq.IsEmpty()) {
+							seed_grid_failed = true;
+							ReportLn("SEED GRID BOOTSTRAP FAILED: corpus produced no minute stamps");
+						}
+						else {
+							String gnew = AppendFileName(croot,
+							           Format("m1grid-%d.bin", uniq.GetCount()));
+							FileOut gout(gnew);
+							bool gw = gout.IsOpen();
+							for (int i = 0; gw && i < uniq.GetCount(); i++) {
+								double d = uniq[i];
+								gout.Put(&d, sizeof(d));   // fork Put is void -- size verified below
+							}
+							if (gw)
+								gout.Flush();
+							if (gw) {
+								FileIn gz(gnew);
+								gw = gz.IsOpen()
+								     && gz.GetSize() == (Upp::int64)uniq.GetCount() * (Upp::int64)sizeof(double);
+							}
+							if (!gw) {
+								seed_grid_failed = true;
+								ReportLn("SEED GRID BOOTSTRAP FAILED: cannot write " + gnew);
+							}
+							else {
+								seed_grid_built = true;
+								seed_grid_path = gnew;
+								g_seed_off = 0;             // landing on own stamps
+								seed_off_measured = true;   // probe unneeded
+								ReportLn("SEED GRID BOOTSTRAP rows=" + IntStr(uniq.GetCount())
+								         + " corpus_files=" + IntStr(g_sources)
+								         + " -> " + PathBase(gnew)
+								         + " (offset 0s by construction)");
+							}
+						}
+					}
+					if (seed_template_id < 0 && !seed_grid_built) {
 						ReportLn("SEED SKIP sym_id=" + IntStr(id)
 						         + ": no prov-backed template symbol found");
 						MergeReceipt::TallySkip(rcpt, "seed template missing");
 					}
 				}
-				if (seed_template_id >= 0) {
+				if (seed_template_id >= 0 || seed_grid_built) {
 					String msuf = ResolveRuntimeM1Suffix(id);
 					String swhy;
-					if (msuf.IsEmpty()
-					    || SeedEnsureCaches(croot, id, seed_template_id, msuf, swhy) < 0) {
+					int seed_rc = seed_grid_built && seed_template_id < 0
+					        ? SeedEnsureCaches(croot, id, -1, msuf, swhy, seed_grid_path)
+					        : SeedEnsureCaches(croot, id, seed_template_id, msuf, swhy);
+					if (msuf.IsEmpty() || seed_rc < 0) {
 						ReportLn("SEED FAIL sym_id=" + IntStr(id) + ": "
 						         + (msuf.IsEmpty() ? "runtime suffix unresolved" : swhy));
 						MergeReceipt::TallySkip(rcpt, "seed skeleton failed");
@@ -2683,8 +2854,10 @@ void HistoricalDataImport::MergeServerHistory(const String& hst_dir, int only_sy
 						cdir = AppendFileName(croot, Format("0-%d-0-%s", id, msuf));
 						seeded_here = true;
 						ReportLn("SEED SKELETON sym_id=" + IntStr(id) + " (" + cand.sym
-						         + ") tmpl=" + IntStr(seed_template_id)
-						         + " suffix=" + msuf);
+						         + (seed_grid_built && seed_template_id < 0
+		                        ? ") mode=bootstrap-grid suffix="
+		                        : ") tmpl=" + IntStr(seed_template_id) + " suffix=")
+						         + msuf);
 						if (!seed_off_measured) {
 							// One-time offset pre-measurement against the
 							// TEMPLATE's real time/high columns using this

@@ -94,8 +94,15 @@ private:
 	// byte-copy with the two row-count integers poked; prov.bin is written
 	// all-EMPTY. Member function: needs the private tf_periods table.
 	// Returns the row count, or -1 with 'why' filled.
+	// Task 043 (Seppo ruling 2026-12-26): grid_file names a shared standalone
+	// M1 grid artifact -- when non-empty it REPLACES the template's time
+	// column as the linking source and template_id may be -1 (core.bin comes
+	// from the embedded golden blob; TF skeletons are deferred). A
+	// template_id == sym_id self-twin is refused outright (the 2026-12-26
+	// unlink-before-link disaster that orphaned every later seed).
 	int SeedEnsureCaches(const String& croot, int sym_id, int template_id,
-	                     const String& m1_suffix, String& why);
+	                     const String& m1_suffix, String& why,
+	                     const String& grid_file = "");
 };
 
 // Version-tolerant reader for MT4 terminal .hst files (observed layout

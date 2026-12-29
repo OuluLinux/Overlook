@@ -1063,7 +1063,7 @@ int tidy_main( int argc, char** argv ) {
                 tidyOptSetBool( tdoc, TidyQuiet, yes );
 
             else if ( strcasecmp(arg, "preserve") == 0 ) /* NOOP for docproj */
-                printf( errout, "Warning: tidy-devel does not honour the -preserve flag\n");
+                fprintf( errout, "Warning: tidy-devel does not honour the -preserve flag\n");
 
             else if ( strcasecmp(arg, "help") == 0 ||
                       strcasecmp(arg,    "h") == 0 || *arg == '?' )

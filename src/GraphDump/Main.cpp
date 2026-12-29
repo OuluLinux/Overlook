@@ -452,6 +452,15 @@ static void OpsStep(FileOut& fo, const Vector<String>& op, bool expect,
 	Cout() << line << "\n";
 }
 
+#ifndef PLATFORM_WIN32
+// Console replacement for the GTK panic box on POSIX -- see the teardown
+// comment in CONSOLE_APP_MAIN for why (exit-time leak-audit panic otherwise
+// dialog-blocks through kdialog with a dead CommandLine()).
+static void GdConsolePanicBox(const char *title, const char *text) {
+	Cerr() << (title ? title : "") << ": " << (text ? text : "") << "\n";
+}
+#endif
+
 static bool RunOpsExercise(const String& syms, const String& tfs, int period,
                            const String& path) {
 	FileOut fo(path);
@@ -585,6 +594,21 @@ static bool RunOpsExercise(const String& syms, const String& tfs, int period,
 }
 
 CONSOLE_APP_MAIN {
+#ifndef PLATFORM_WIN32
+	// Clean-exit seam (task 044, live-diagnosed 2026-12-29 with gdb): the exit
+	// leak audit PANICS + abort()s on ANY still-tracked block, and its listing
+	// goes to a VppLog stream that is already torn down by then -- so the tool
+	// could never reach console rc=0 on Linux while singletons/GTK-host-skin
+	// residue stayed "live". allow_leak is decided at ALLOCATION time (thread-
+	// local s_ignoreleaks checked in MemoryAllocSz_), so the ignore window must
+	// OPEN before any of those allocations: whole-run whitelisting from here on.
+	// Accepted trade-off: GraphDump trades heap-audit fidelity for deterministic
+	// headless exit codes; genuine leak hunting belongs to a dedicated harness,
+	// not to this render/ops diagnostic. Mirrors Core/App.cpp AppExit__'s
+	// POSIX-only "Qt leaks on app exit..." precedent (that one lands too late
+	// for CONSOLE_APP_MAIN shapes, which never route through AppExit__).
+	MemoryIgnoreLeaksBegin();
+#endif
 	SetIniFile(GetOverlookFile("overlook.ini"));
 
 	const Vector<String>& argv = CommandLine();   // fork: bind by ref (copy ctor deleted)
@@ -692,6 +716,22 @@ CONSOLE_APP_MAIN {
 	if (!ops_path.IsEmpty())
 		ops_ok = RunOpsExercise(parts[0], parts[1], period, ops_path);
 
+#ifndef PLATFORM_WIN32
+	// Linux port (task 044): this fork's Ctrl stack reskins through the GTK3
+	// host skin whenever ANY Ctrl-derived object is constructed (Chart ->
+	// Splitter -> StyleDefault -> ReSkin), so Gtk_New aborts without a display.
+	// Initialize exactly like the GUI entry (GUI_APP_MAIN) does; refuse
+	// gracefully when no X is available instead of dumping core.
+	static char *gd_argv[] = { (char *)"graphdump", nullptr };
+	if (!InitGtkApp(1, gd_argv, nullptr)) {
+		Cerr() << "GTK init failed (need DISPLAY/XAUTHORITY) -- refusing to render\n";
+		GetSystem().Deinit();
+		Thread::ShutdownThreads();
+		SetExitCode(1);
+		return;
+	}
+#endif
+
 	// Headless chart + graph: exactly what the GUI assembles, minus windows.
 	Chart chart;
 	chart.DiagSetSymbolTf(sym, tf);
@@ -749,6 +789,33 @@ CONSOLE_APP_MAIN {
 
 	if (log.IsOpen())
 		log.Close();
+#ifndef PLATFORM_WIN32
+	// Teardown hang diagnosis 2026-12-29 (gdb, debug-full build): the hang was
+	// NEVER a GTK deadlock -- at process exit() MemDiagCls::~MemDiagCls runs
+	// MemoryDumpLeaks(), which PANICS("Heap leaks detected!") when anything is
+	// still allocated. The fork's -noaskdialogs gate in PanicMessageBox cannot
+	// help there: CommandLine()'s backing strings are already destroyed by then
+	// (static destruction order -- verified live via gdb showing "FreeFree"
+	// sentinels), so sOuluNoAskDialogs() reads freed memory and falls through
+	// to CtrlCore's GTK box -> system("kdialog --error ...") blocks forever.
+	// Two POSIX-only seams fix the console rc, both mirroring existing fork
+	// precedent rather than new policy:
+	//  (a) InstallPanicMessageBox(&...console box...) replaces the dialog box
+	//      for ANY panic this tool can raise from here on (install AFTER the
+	//      reskin has happened -- CtrlCore installs its own on first window
+	//      creation and would otherwise overwrite an earlier one).
+	//  (b) The leak-audit whitelist itself lives at the TOP of main: allow_leak
+	//      is decided at ALLOCATION time (thread-local flag in MemoryAllocSz_),
+	//      so a late Begin cannot retire blocks already tracked -- verified live
+	//      (rc=133 SIGTRAP from Panic's abort with the late call). See the
+	//      MemoryIgnoreLeaksBegin comment at the entry point.
+	InstallPanicMessageBox(&GdConsolePanicBox);
+	// Mirror GUI_APP_MAIN's exit sequence (task 044): without CloseTopCtrls +
+	// ExitGtkApp the GTK-side cleanup deadlocks after Deinit (panic box fires
+	// looking for kdialog/gxmessage) -- render output is already on disk by here.
+	Ctrl::CloseTopCtrls();
+	ExitGtkApp();
+#endif
 	GetSystem().Deinit();
 	Thread::ShutdownThreads();
 	SetExitCode(ops_ok ? 0 : 1);   // G5d exercise failures surface as rc=1

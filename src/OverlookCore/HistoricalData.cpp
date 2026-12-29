@@ -1295,11 +1295,8 @@ void V2AuditRun(const Vector<String>& tokens) {   // NOT static -- main.obj link
 	}
 
 	FileOut out(GetOverlookFile("v2audit.txt"));
-	SYSTEMTIME st;
-	GetLocalTime(&st);
 	char ts[64];
-	wsprintfA(ts, "%04d-%02d-%02d %02d:%02d:%02d",
-	          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+	LocalTimeAuditStamp(ts, sizeof ts);   // task 044: was SYSTEMTIME/GetLocalTime/wsprintfA (Win32-only)
 
 	int dirs = 0, legacy = 0, v2 = 0, mixed = 0, no_time = 0;
 	int align_bad = 0, legacy_rows_bad = 0, prov_absent = 0, prov_bad = 0, prov_mismatch = 0;

@@ -56,7 +56,11 @@ static bool CliToI64(const String& s, int64& out) {
 		return false;
 	const char* p = s;
 	char* end = 0;
+#ifdef PLATFORM_WIN32
 	long long v = _strtoi64(p, &end, 10);
+#else
+	long long v = strtoll(p, &end, 10);   // task 044: POSIX equivalent
+#endif
 	if (!end || *end != 0)
 		return false;
 	out = v;
@@ -66,7 +70,9 @@ static bool CliToI64(const String& s, int64& out) {
 // Shared operand handling for both REPL entry paths: strip inline filter
 // flags (--from/--to/--last/--cols=LIST) anywhere in the line, keep the rest
 // as verb tokens, run ExecuteVerb.
-static void CliRunLineTokens(Vector<String>& toks_in) {
+// const-ref param (task 044): the body only iterates -- MSVC's legacy permissive
+// mode used to accept the temporary from CliSplitWords, clang refuses.
+static void CliRunLineTokens(const Vector<String>& toks_in) {
 	int64 from_t = 0, to_t = 0;
 	int   last_n = 0;
 	String cols;

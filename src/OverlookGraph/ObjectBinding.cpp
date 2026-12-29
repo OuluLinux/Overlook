@@ -112,7 +112,6 @@ bool ObjScriptRun(const Vector<String>& op, Vector<String>& result) {
 	int sym = -1, tf = -1;
 	if (!Overlook::ResolveSymTf(op[1], op[2], sym, tf))
 		return false;
-	const String& name = op[3];
 
 	if (cmd == "total") {
 		if (op.GetCount() != 3) return false;
@@ -126,6 +125,10 @@ bool ObjScriptRun(const Vector<String>& op, Vector<String>& result) {
 	}
 	if (op.GetCount() < 4)
 		return false;
+	// Bind AFTER the count gate: 3-token ops (total/deleteall) must not touch
+	// op[3] -- release MSVC tolerated the OOB read silently, debug U++ asserts
+	// (task 044 native bring-up finding).
+	const String& name = op[3];
 
 	if (cmd == "name") {
 		if (op.GetCount() != 4) return false;

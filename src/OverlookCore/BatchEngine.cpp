@@ -247,11 +247,8 @@ static void CodecbenchRun(const Vector<String>& tokens) {
 		Cout() << "CODECBENCH WARNING: Cannot open audit file " << audit_path << "\n";
 	} else {
 		// Simple timestamp for audit header (no Time::Now in this fork).
-		SYSTEMTIME st;
-		GetLocalTime(&st);
 		char ts[64];
-		wsprintfA(ts, "%04d-%02d-%02d %02d:%02d:%02d", 
-		          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+		LocalTimeAuditStamp(ts, sizeof ts);   // task 044: was SYSTEMTIME/GetLocalTime/wsprintfA (Win32-only)
 		audit << "# CODECBENCH storage-v2 P2 task#21 (" << String(ts) << ")\n";
 		audit << "# Testing codecs: " << bitmap_codec->Name() << " vs " << huffman_codec->Name() << "\n\n";
 	}
@@ -622,11 +619,8 @@ static void L1BenchRun(const Vector<String>& tokens) {
 	// ---- Audit file + summary verdict ----
 	String audit_path = GetOverlookFile("l1-bench.txt");
 	FileOut audit(audit_path);
-	SYSTEMTIME st;
-	GetLocalTime(&st);
 	char ts[64];
-	wsprintfA(ts, "%04d-%02d-%02d %02d:%02d:%02d",
-	          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+	LocalTimeAuditStamp(ts, sizeof ts);   // task 044: was SYSTEMTIME/GetLocalTime/wsprintfA (Win32-only)
 	if (audit.IsOpen()) {
 		int64 raw_bytes = (int64)series.GetCount() * sizeof(int64);
 		audit << "# L1BENCH storage-v2 P4 (" << String(ts) << ")\n";

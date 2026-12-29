@@ -16,6 +16,7 @@ namespace Overlook {
 class ChartManager;
 class Core;
 class DataBridge;
+class GraphCtrl;   // explicit fwd-decl (task 044): clang rejects the friend-only injection MSVC tolerated
 
 class Chart : public SubWindowCtrl {
 

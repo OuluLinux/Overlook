@@ -89,7 +89,13 @@ int64 VenueRegistry::FileTimeToEpoch(const FileTime& ft) {
 	// dwHighDateTime==0 and silently zeroed every modern timestamp (caught in
 	// p1 verification run 2026-12-22: newestFileMT showed '-' while tail-read
 	// bar times proved the files current).
-	int64 ticks = ((int64)ft.dwHighDateTime << 32) | (uint32)ft.dwLowDateTime;
+	int64 ticks;
+#ifdef PLATFORM_WIN32
+	ticks = ((int64)ft.dwHighDateTime << 32) | (uint32)ft.dwLowDateTime;
+#else
+	// POSIX U++ FileTime wraps time_t seconds (Path.h) -- widen to 100ns ticks.
+	ticks = (int64)ft.ft * 10000000LL;   // task 044: Win32 layout was hardcoded
+#endif
 	if (ticks <= 0)
 		return 0;
 	return ticks / 10000000 - 11644473600LL;

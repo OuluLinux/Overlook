@@ -16,6 +16,7 @@
 #include <OverlookCore/MergeReceipt.h>
 #include <OverlookCore/OrderRouter.h>
 #include <OverlookCore/ViewBoundary.h>
+#include <OverlookCore/Calendar.h>     // calexport: CalEvent store reader
 
 #ifdef PLATFORM_WIN32
 #include <windows.h>       // GetTickCount, GetLocalTime, wsprintfA (harness timing), ExitProcess
@@ -1255,9 +1256,142 @@ void TeardownBootedSystem() {
 	Thread::ShutdownThreads();
 }
 
+// ---------------------------------------------------------------------------
+// calexport -- producer side of the econ-calendar JSONL bridge (mgr 6/13 F1;
+// sink = SuperIntelligence SweAgent EconFeedTool, which reads one JSON object
+// per line: ts/kind/title/currency/impact/forecast/previous/actual/source).
+//
+// Reads Calendar.bin (CalendarCommon's serialized store) WITHOUT booting the
+// System: CalendarCommon's ctor is empty and LoadFromFile only fills fields,
+// so no network history thread spins up and no MT4/Wine dependency applies.
+// Caveat carried into the file header: stored timestamps are wall-clock Time
+// values from the FF scrape; they are exported as epoch seconds ASSUMING UTC
+// wall clock -- same convention the ff-crawl harvest ledger stamps under.
+// Unity-build rule honored: every file-scope name below is CX-prefixed.
+static String CalexportEsc(const String& s) {
+	static const char hex[] = "0123456789abcdef";
+	String out;
+	for (int i = 0; i < s.GetCount(); i++) {
+		unsigned char c = (unsigned char)s[i];
+		switch (c) {
+			case '"':  out += "\\\""; break;
+			case '\\': out += "\\\\"; break;
+			case '\n': out += "\\n";  break;
+			case '\r': out += "\\r";  break;
+			case '\t': out += "\\t";  break;
+			default:
+				if (c < 0x20) {
+					out += "\\u00";
+					out += hex[c >> 4];
+					out += hex[c & 15];
+				}
+				else
+					out.Cat((char)c);
+		}
+	}
+	return out;
+}
+
+// Fork-safe integer stringify -- Format()'s exact type coverage varies.
+static String CalexportI64(int64 v) {
+	char buf[24];
+	snprintf(buf, sizeof(buf), "%lld", (long long)v);
+	return String(buf);
+}
+
+static String CalexportTrim(const String& s) {
+	int a = 0, b = s.GetCount();
+	while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
+		a++;
+	while (b > a && (s[b-1] == ' ' || s[b-1] == '\t' || s[b-1] == '\r' || s[b-1] == '\n'))
+		b--;
+	return s.Mid(a, b - a);
+}
+
+// calexport [--in DIR] [--out FILE] [--source STR] [--min-impact N]
+// Defaults: in = GetOverlookFile dir (cwd/tmp), out = tmp/econ-feed.jsonl,
+// source = "overlook-calendar", min_impact = 0. Exit 0 on success.
+static int CalexportRun(const Vector<String>& rest) {
+	String indir, outpath = GetOverlookFile("econ-feed.jsonl");
+	String source = "overlook-calendar";
+	int min_impact = 0;
+	for (int i = 0; i < rest.GetCount(); i++) {
+		const String& t = rest[i];
+		auto next = [&]() -> String { return (i + 1 < rest.GetCount()) ? rest[++i] : String(); };
+		if      (t == "--in")          indir = next();
+		else if (t == "--out")         outpath = next();
+		else if (t == "--source")      source = next();
+		else if (t == "--min-impact") { int v; if (DiagIsInt(next(), v)) min_impact = v; }
+		else if (t[0] != '-' && indir.IsEmpty()) indir = t;
+	}
+	if (outpath.IsEmpty()) {
+		Cerr() << "CALEXPORT FAIL: --out needs a path\n";
+		return 1;
+	}
+	String bin = indir.IsEmpty() ? GetOverlookFile("Calendar.bin")
+	                             : AppendFileName(indir, "Calendar.bin");
+	if (!FileExists(bin)) {
+		Cerr() << "CALEXPORT FAIL: calendar store not found: " << bin << "\n";
+		return 1;
+	}
+	CalendarCommon cal;   // empty ctor + LoadFromFile: no Init(), no threads
+	LoadFromFile(cal, bin);
+
+	struct CalexportRow : Moveable<CalexportRow> { int64 ts = 0; String line; };
+	Vector<CalexportRow> rows;   // ts-sorted at emit time
+	int total = cal.GetCount(), skipped = 0, emitted = 0;
+	for (int i = 0; i < total; i++) {
+		const CalEvent& e = cal.GetEvent(i);
+		// Fork idiom (HistoricalData.cpp): t.Get() - Time(1970,1,1).Get() IS
+		// wall-clock unix seconds -- no day-scale factor here. Null timestamps
+		// land far below zero, so the single ts>0 guard covers them too
+		// (fork: Time==Null comparison is ambiguous).
+		int64 ts = (int64)(e.timestamp.Get() - Time(1970,1,1).Get());
+		if (ts <= 0 || CalexportTrim(e.title).IsEmpty()) { skipped++; continue; }
+		int impact = e.impact;
+		if (impact < 0) impact = 0;
+		if (impact > 3) impact = 3;
+		if (impact < min_impact) { skipped++; continue; }
+		String ln = "{";
+		ln += "\"ts\":" + CalexportI64(ts);
+		ln += ",\"kind\":\"calendar\"";
+		ln += ",\"title\":\"" + CalexportEsc(e.title) + "\"";
+		ln += ",\"currency\":\"" + CalexportEsc(e.currency) + "\"";
+		ln += ",\"impact\":" + CalexportI64(impact);
+		ln += ",\"forecast\":\"" + CalexportEsc(e.forecast) + "\"";
+		ln += ",\"previous\":\"" + CalexportEsc(e.previous) + "\"";
+		ln += ",\"actual\":\"" + CalexportEsc(e.actual) + "\"";
+		ln += ",\"source\":\"" + CalexportEsc(source) + "\"}";
+		CalexportRow row;
+		row.ts = ts;
+		row.line = ln;
+		rows.Add(row);
+		emitted++;
+	}
+	std::stable_sort(rows.Begin(), rows.End(),
+			[](const CalexportRow& a, const CalexportRow& b) { return a.ts < b.ts; });
+
+	String txt;
+	txt += "# calexport -- econ-calendar feed for the SweAgent EconFeedTool bridge\n";
+	txt += "# store=" + bin + " source=" + source + " min_impact=" + CalexportI64(min_impact) + "\n";
+	txt += "# NOTE: times-as-stored wall clock exported as UTC epoch seconds (FF-scrape convention)\n";
+	for (int i = 0; i < rows.GetCount(); i++)
+		txt += rows[i].line + "\n";
+	RealizeDirectory(GetFileFolder(outpath));
+	if (!SaveFile(outpath, txt)) {
+		Cerr() << "CALEXPORT FAIL: cannot write " << outpath << "\n";
+		return 1;
+	}
+	Cout() << "calexport: " << emitted << "/" << total << " events exported ("
+	       << skipped << " skipped), bad-store events pass through sink-side validation\n"
+	       << "wrote " << outpath << "\n";
+	return 0;
+}
+
 int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last_n, const String& cols) {
 	if (tokens.IsEmpty()) {
 		Cout() << "verbs: dump SYM TF | stats SYM TF | names | cap [file] [SYMBOL]"
+		       << " | calexport [--in DIR] [--out FILE] [--source STR] [--min-impact N]"
 		       << " | venues | hstinfo [dir] | codecbench | l1bench | v2rt | v2audit"
 		       << " | l1wire | subm1bench | s1rec | s1derive | winpolicy | scratchbench"
 		       << " | indcache | orderroute | viewbound | mergereceipt"
@@ -1281,6 +1415,8 @@ int ExecuteVerb(const Vector<String>& tokens, int64 from_t, int64 to_t, int last
 		return NamesRun(rest);
 	if (v == "CAP")
 		return CapRun(rest);
+	if (v == "CALEXPORT" || v == "ECONEXPORT")
+		return CalexportRun(rest);
 	// Server-history overlay onto the imported/skeleton caches -- the same
 	// MergeServerHistory call the GUI exe reaches via "-merge [dir]" after
 	// System::Init (BootAndRunPhases). Boots lazily here like dump/stats;

@@ -39,6 +39,8 @@ static void CliPrintUsage() {
 	      << "        stats SYM TF       occupancy/shape census\n"
 	      << "        names              broker symbol table (id<TAB>name)\n"
 	      << "        cap [file] [SYM]   pretty-print raw askbid.bin quotes\n"
+	      << "        calexport [--in DIR] [--out FILE] [--source STR] [--min-impact N]\n"
+	      << "                        export Calendar.bin -> econ-feed JSONL bridge file\n"
 	      << "        venues | hstinfo [dir] | codecbench | l1bench | v2rt |\n"
 	      << "        v2audit | l1wire | subm1bench | s1rec | s1derive |\n"
 	      << "        winpolicy | scratchbench | indcache | orderroute |\n"
@@ -122,6 +124,7 @@ static int CliRunRepl() {
 		{ "stats",        "stats SYM TF -- occupancy/shape census" },
 		{ "names",        "names -- broker symbol table id<TAB>name" },
 		{ "cap",          "cap [file] [SYMBOL] -- raw askbid.bin quotes" },
+		{ "calexport",    "export Calendar.bin -> econ-feed JSONL [--in DIR] [--out FILE]" },
 		{ "venues",       "headless venue scan" },
 		{ "hstinfo",      "[dir] MT4 .hst inventory" },
 		{ "codecbench",   "codec A/B benchmark" },

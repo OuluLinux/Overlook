@@ -1,0 +1,11 @@
+uses
+	Core,
+	OverlookCore;
+
+description "Headless checks of the calexport verb (econ-calendar JSONL bridge producer, mgr 6/13 F1)\377";
+
+file
+	EconExportCheck.cpp;
+
+mainconfig
+	"" = "";

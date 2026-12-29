@@ -34,7 +34,7 @@ a study depends on minute precision.
 | # | Bank | Decision datetime (UTC) | Decision | Resulting level | Vote | Tier | Surprise basis | Papers | Local-data verifiability | Priority |
 |---|------|------------------------|----------|-----------------|------|------|----------------|-------|--------------------------|----------|
 | 1 | Fed | Wed 2026-07-29 18:00 ⚠ | HOLD | 3.50–3.75% | 9–3 (3 dissent FOR +25bp) | B | FF-ASSESSED: fcst=act — hold fully priced; hawkish dissent did NOT move FF consensus | gap (48) | EURUSD_i M1/M15/H1/D1 full; plain EURUSD M1 partial | med |
-| 2 | ECB | Thu 2026-09-10 11:45 ⚠ | **+25bp** (eff. 09-16) | dep 2.50 / MRO 2.65 / MLF 2.90 | n/a | B | FF-ASSESSED: fcst 2.65=act — +25 expected, zero gap | gap (48) | EURUSD_i full set; EURUSD plain partial | HIGH |
+| 2 | ECB | Thu 2026-09-10 11:45 ⚠(task-53: CEST-season caveat applies — see §Sources stamp reconciliation; do not minute-align September rows on this stamp yet) | **+25bp** (eff. 09-16) | dep 2.50 / MRO 2.65 / MLF 2.90 | n/a | B | FF-ASSESSED: fcst 2.65=act — +25 expected, zero gap | gap (48) | EURUSD_i full set; EURUSD plain partial | HIGH |
 | 3 | Fed | Wed 2026-09-16 18:00 ⚠ | **+25bp** | 3.75–4.00% | n/a (statement wording) | B | FF-ASSESSED: fcst 4.00=act — the July dissenters' move was ALREADY priced by consensus | gap (48) | EURUSD_i full; GBPUSD_i full; XAUUSD_i full | HIGH |
 | 4 | BoE | Thu 2026-09-17 12:00 | HOLD | 3.75% | 6–3 (3 FOR +25bp) | B | FF-ASSESSED: fcst=act — hold expected despite 6–3 split | gap (48) | GBPUSD_i full; GBPUSD plain M1/M15/H1/H4/D1 | med |
 | 5 | BoJ | Fri 2026-09-18 02:54 | **+25bp** (eff. 09-24) | call ~1.25% | 7–2 (Asada, Sato for hold) | B | FF-ASSESSED: fcst <1.25%=act — hike expected; dove dissents don't shift consensus | gap (48) | USDJPY_i full set; USDJPY plain partial | HIGH |
@@ -42,7 +42,7 @@ a study depends on minute precision.
 | 7 | Fed | Wed 2026-10-28 18:00 ⚠ | HOLD | 3.75–4.00% | 2 dissent FOR +25bp (Cook, Hammack) | B | FF-ASSESSED: fcst=act — hold priced despite Cook/Hammack dissents | gap (48) | EURUSD_i full; XAUUSD_i full | med |
 | 8 | BoE | Thu 2026-11-05 12:00 | **+25bp** | 4.00% | 8–1 (1 FOR +50bp) | B | FF-ASSESSED: fcst 4.00=act — FIRST hike in 3+ years was fully priced (media-snippet claim corroborated as EXPECTED, not surprising) | gap (48) | GBPUSD_i full; GBPUSD plain usable | **HIGHEST** |
 | 9 | Fed | Wed 2026-12-09 19:00 ⚠ | **+25bp** | 4.00–4.25% | n/a | B | FF-ASSESSED: fcst=act — year-end hike priced | gap (48) | EURUSD_i full; XAUUSD_i full | HIGH |
-| 10 | ECB | Thu 2026-12-17 11:45 ⚠ | **+25bp** (eff. 12-23) | dep 2.75 / MRO 2.90 / MLF 3.15 | n/a | B | FF-ASSESSED: fcst 2.90=act — **corroborates the 73/73 poll snippet from a second independent source** → NOT surprising, confirmed | gap (48) | EURUSD_i full set | med |
+| 10 | ECB | Thu 2026-12-17 11:45 ⚠(task-53: presser 14:45 CET CONFIRMED page-read; statement minute stays convention-derived — see §Sources) | **+25bp** (eff. 12-23) | dep 2.75 / MRO 2.90 / MLF 3.15 | n/a | B | FF-ASSESSED: fcst 2.90=act — **corroborates the 73/73 poll snippet from a second independent source** → NOT surprising, confirmed | gap (48) | EURUSD_i full set | med |
 | 11 | BoE | Thu 2026-12-17 12:00 | HOLD | 4.00% | **5–4 HOLD — dissent direction CONFIRMED: the 4 dissenters voted FOR a hike.** FF MPC triplet decoded [hike-cut-hold] (evidence: ff-crawl lane, VOTES-SEMANTICS.md): actual `4-0-5` vs forecast `5-0-4` (consensus expected a 5-vote hike majority); triplets count by action, not magnitude — so Nov-5's 8-for-+25 + 1-for-+50 appears there as `9-0-0`, consistent with row 8 | B | **EXPECTATION GAP — the window's ONLY surprise: act HOLD 4.00% vs FF fcst HIKE 4.25%; dovish, FF 'worse'-flagged** | gap (48) | GBPUSD_i full | **HIGH — new top event-study target** |
 | 12 | BoJ | Fri 2026-12-18 02:53 | **+25bp** (eff. 12-21) | call ~1.5% | 7–2 (Asada, Sato for hold) | B | FF-ASSESSED: fcst <1.50%=act — hike expected; same two dove dissents again | gap (48) | USDJPY_i full set | HIGH |
 
@@ -103,8 +103,18 @@ question (see header UPDATE caveats).
 - FOMC statements: federalreserve.gov/newsevents/pressreleases/ monetary20260729a.htm,
   monetary20260916a.htm, monetary20261028a.htm, monetary20261209a.htm
 - ECB key-rates table: ecb.europa.eu/stats/policy_and_exchange_rates/key_ecb_interest_rates/html/index.en.html
-- ECB PR URLs (from search results; bodies not yet read): ecb.europa.eu/press/pr/date/2026/html/
-  ecb.mp260910~314e508016.en.html , ecb.mp261217~97b834c192.en.html
+- ECB PR URLs — **page-read 2026-12-29 (task 53)**: ecb.europa.eu/press/pr/date/2026/html/
+  ecb.mp260910~314e508016.en.html, ecb.mp261217~97b834c192.en.html. Both quote verbatim
+  "press conference starting at **14:45 CET** today" (the ONLY clock-time line on either
+  page; statement minute NOT printed). Rates/effective dates confirmed: Sep-10 → dep
+  2.50/MRO 2.65/MLF 2.90 eff. 16-09; Dec-17 → dep 2.75/MRO 2.90/MLF 3.15 eff. 23-12.
+  **Stamp reconciliation (task 53):** FF's EZ dateline 13:15Z (= their own slot label,
+  identical for Dec-17 and the Feb-2027 upcoming, sitting 30 min before FF's press-conf
+  stamp 13:45Z which matches "14:45 CET" literally) is NOT an official statement time —
+  do not use FF datelines for ECB minute-alignment. The ledger's uniform 11:45 UTC stays
+  convention-derived (≈ presser−2h under the CET-fixed reading); residual ±ambiguity:
+  the Sep page prints "14:45 CET" during CEST season, so if ECB meant local time the
+  September presser/statement shift −1h. Q4-only minute work unaffected (Dec = CET).
 - BoE: bankofengland.co.uk/monetary-policy , .../monetary-policy/upcoming-mpc-dates
 - BoJ statements index: boj.or.jp/en/mopo/mpmdeci/state_2026/index.htm ; meeting
   schedule: boj.or.jp/en/mopo/mpmsche_minu/index.htm ; decision PDFs fetched:

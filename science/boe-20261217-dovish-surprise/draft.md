@@ -94,4 +94,8 @@ afternoon weakness exists but reads as feed-noise-dominated chop.
 2. **News cross-check** for an unscheduled 14:00Z GBP catalyst (crawl-lane FF forums/
    news bodies when Phase C runs; or targeted fetch).
 3. Second broker feed for Dec-17 M1 if obtainable (cross-broker corroboration).
-4. Fix rate-events.md row-10 announcement stamp vs FF's 13:15Z (official ECB page).
+4. ~~Fix rate-events.md row-10 announcement stamp vs FF's 13:15Z (official ECB page).~~
+   DONE task 53 (2026-12-29): both ECB PR pages page-read — presser "14:45 CET" verbatim;
+   FF's 13:15Z is their slot label (presser−30min), not an official statement time; ledger
+   keeps convention-derived 11:45 UTC with documented CEST-season caveat for September.
+   See rate-events.md §Sources "Stamp reconciliation".

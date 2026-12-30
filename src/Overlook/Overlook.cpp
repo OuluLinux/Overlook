@@ -139,6 +139,22 @@ void Overlook::Deinit() {
 }
 
 void Overlook::DockInit() {
+#ifndef PLATFORM_WIN32
+	// Linux/GTK port seam (task 16/45 review session, three live coredumps
+	// 2026-12-30): DockWindow::State(Ctrl::OPEN) fires synchronously from
+	// GtkCreate right after gtk_widget_show_all -- the WM configure event that
+	// allocates real geometry may arrive arbitrarily late (or never, on a
+	// disconnected X session). The zero-size dock math that used to SIGFPE
+	// here is now guarded inside BazaarCore's Splitter::ClientToPos (see
+	// patches/CtrlLib.patch), so the body below runs safely at any geometry;
+	// all that is left to do app-side is re-assert the maximize the
+	// constructor requested: TopWindow::SetMode is a no-op before the
+	// GtkWidget exists (ctor runs pre-Open), and unlike the Win32 backend
+	// (TopWin32.cpp re-calls Maximize post-open) GTK never replays the pending
+	// mode. At DOCK_INIT the window IS realized (GtkCreate showed it before
+	// StateH(OPEN)), so gtk_window_maximize now reaches the WM.
+	Maximize();
+#endif
 	System& sys = GetSystem();
 	DockLeft(Dockable(watch, "Market Watch").SizeHint(Size(300, 200)));
 	DockLeft(Dockable(nav, "Navigator").SizeHint(Size(300, 200)));

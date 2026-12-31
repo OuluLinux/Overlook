@@ -2310,6 +2310,18 @@ int FindSeedTemplate(const String& croot, const String& base_pair) {
 			continue;
 		if (!FileExists(AppendFileName(d, "prov.bin")))
 			continue;   // shell dirs without provenance are not templates
+		// Donor health must equal the needs_seed gate in MergeServerHistory:
+		// a runtime -diag/GUI pass can realize EMPTY dirs WITH an all-EMPTY
+		// prov.bin (observed live 2026-12-29 in the repo root: two EURUSD
+		// shells hijacked donor selection, the post-seed price probe measured
+		// best_agree=0 against their empty columns and disabled seeding
+		// run-wide -- every group then died on "seed epoch offset unavailable"
+		// even though bootstrap mode would have carried the whole sweep).
+		Vector<Prov::Run> hr;
+		int hn = 0;
+		String hc;
+		if (!(Prov::Load(d, hr, hn, hc) && hn > 0 && ValueFilesMatchRows(d, hn)))
+			continue;
 		if (GetSystem().GetSymbol(id) == base_pair)
 			return id;
 		if (fallback < 0)
